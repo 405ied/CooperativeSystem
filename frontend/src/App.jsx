@@ -25,6 +25,7 @@ import MemberPortalAccess from "./pages/MemberPortalAccess";
 import MemberLoanApplications from "./pages/MemberLoanApplications";
 import MemberBusinessApplications from "./pages/MemberBusinessApplications";
 import MemberContributionInstruction from "./pages/MemberContributionInstruction";
+import MemberTransactions from "./pages/MemberTransactions";
 
 function ProtectedRoute({ children }) {
     const token = localStorage.getItem("token");
@@ -67,6 +68,10 @@ function App() {
                 <Route
                     path="/member/contribution"
                     element={<MemberProtectedRoute><MemberContributionInstruction /></MemberProtectedRoute>}
+                />
+                <Route
+                    path="/member/transactions"
+                    element={<MemberProtectedRoute><MemberTransactions /></MemberProtectedRoute>}
                 />
                 <Route
                     path="/member-access"

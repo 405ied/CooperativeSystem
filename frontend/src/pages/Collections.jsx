@@ -27,9 +27,13 @@ function Collections() {
 
     const [error, setError] =
         useState("");
+    const [success, setSuccess] = useState("");
 
     const [result, setResult] =
         useState(null);
+
+    const [pendingDeposits, setPendingDeposits] = useState([]);
+    const [finalizingId, setFinalizingId] = useState(null);
 
 
     const today =
@@ -84,6 +88,7 @@ function Collections() {
                 const [
                     memberResponse,
                     optionsResponse,
+                    pendingResponse,
                 ] =
                     await Promise.all([
                         api.get(
@@ -93,6 +98,7 @@ function Collections() {
                         api.get(
                             "/collections/payment-options"
                         ),
+                        api.get("/collections/pending-deposits"),
                     ]);
 
 
@@ -101,6 +107,8 @@ function Collections() {
 
                 const optionData =
                     optionsResponse.data;
+
+                setPendingDeposits(pendingResponse.data.deposits || []);
 
 
                 setMembers(
@@ -266,6 +274,7 @@ function Collections() {
 
             setSubmitting(true);
             setError("");
+            setSuccess("");
             setResult(null);
 
 
@@ -373,11 +382,7 @@ function Collections() {
                 };
 
 
-                const response =
-                    await api.post(
-                        "/collections/member-payment",
-                        payload
-                    );
+                const response = await api.post("/collections/pending-deposits", payload);
 
 
                 if (
@@ -390,9 +395,8 @@ function Collections() {
                 }
 
 
-                setResult(
-                    response.data.receipt
-                );
+                setSuccess(response.data.message);
+                await loadPage();
 
 
                 /*
@@ -447,6 +451,18 @@ function Collections() {
                 setSubmitting(false);
             }
         };
+
+    const finalizeDeposit = async (pendingDepositId) => {
+        setFinalizingId(pendingDepositId); setError(""); setSuccess("");
+        try {
+            const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/finalize`);
+            setResult(data.receipt);
+            setSuccess("Member allocation posted successfully. The receipt is ready.");
+            await loadPage();
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to post this allocated deposit.");
+        } finally { setFinalizingId(null); }
+    };
 
 
     /*
@@ -541,10 +557,7 @@ function Collections() {
                         Member Payment
                     </h2>
 
-                    <p>
-                        Receive and automatically allocate
-                        member payments.
-                    </p>
+                    <p>Confirm deposits, receive member authorization, and post the final allocation.</p>
 
                 </div>
 
@@ -556,6 +569,7 @@ function Collections() {
                     {error}
                 </div>
             )}
+            {success && <div className="form-alert success">{success}</div>}
 
 
             <div className="collection-layout">
@@ -570,11 +584,11 @@ function Collections() {
                     <div className="panel-header">
                         <div>
                             <span className="section-eyebrow">
-                                New Transaction
+                                Deposit confirmation
                             </span>
 
                             <h3>
-                                Payment Details
+                                Confirm money received
                             </h3>
                         </div>
                     </div>
@@ -793,84 +807,7 @@ function Collections() {
                     </div>
 
 
-                    <div className="form-section-divider">
-
-                        <div>
-                            <strong>
-                                Member Instructions
-                            </strong>
-
-                            <span>
-                                Optional. Mandatory obligations
-                                still take priority.
-                            </span>
-                        </div>
-
-                    </div>
-
-
-                    <div className="form-grid">
-
-                        <MoneyField
-                            label="Loan Payment"
-                            value={
-                                form.loanPayment
-                            }
-                            onChange={
-                                value =>
-                                    changeField(
-                                        "loanPayment",
-                                        value
-                                    )
-                            }
-                        />
-
-
-                        <MoneyField
-                            label="Internal Business Payment"
-                            value={
-                                form.businessPayment
-                            }
-                            onChange={
-                                value =>
-                                    changeField(
-                                        "businessPayment",
-                                        value
-                                    )
-                            }
-                        />
-
-
-                        <MoneyField
-                            label="Target Savings"
-                            value={
-                                form.targetSavings
-                            }
-                            onChange={
-                                value =>
-                                    changeField(
-                                        "targetSavings",
-                                        value
-                                    )
-                            }
-                        />
-
-
-                        <MoneyField
-                            label="Ordinary Savings Request"
-                            value={
-                                form.ordinarySavings
-                            }
-                            onChange={
-                                value =>
-                                    changeField(
-                                        "ordinarySavings",
-                                        value
-                                    )
-                            }
-                        />
-
-                    </div>
+                    <div className="form-section-divider"><div><strong>Member allocation</strong><span>After confirmation, this deposit appears in the member portal for authorization. No ledger balance is changed yet.</span></div></div>
 
 
                     <div className="payment-form-actions">
@@ -884,8 +821,8 @@ function Collections() {
                         >
                             {
                                 submitting
-                                    ? "Posting Payment..."
-                                    : "Post Member Payment"
+                                    ? "Confirming Deposit..."
+                                    : "Confirm Deposit"
                             }
                         </button>
 
@@ -973,6 +910,16 @@ function Collections() {
 
             </div>
 
+            <section className="dashboard-panel pending-deposit-panel">
+                <div className="panel-header"><div><span className="section-eyebrow">Two-stage posting</span><h3>Deposits awaiting completion</h3></div><button type="button" className="secondary-button" onClick={loadPage}>Refresh</button></div>
+                {!pendingDeposits.length && <p className="member-empty-state">There are no deposits awaiting member allocation.</p>}
+                <div className="pending-deposit-list">{pendingDeposits.map((deposit) => <article key={deposit.pendingDepositId}>
+                    <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
+                    <div><strong>{money(deposit.amount)}</strong><span>{money(deposit.protectedAmount)} compulsory · {money(deposit.distributableAmount)} member allocation</span><span>{deposit.status === "ready_to_post" ? "Member authorized" : "Awaiting member"}</span></div>
+                    <button type="button" className="primary-button" disabled={deposit.status !== "ready_to_post" || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>
+                </article>)}</div>
+            </section>
+
         </DashboardLayout>
     );
 }
@@ -993,42 +940,6 @@ function FormField({
             {children}
 
         </label>
-    );
-}
-
-
-function MoneyField({
-    label,
-    value,
-    onChange,
-}) {
-
-    return (
-        <FormField label={label}>
-
-            <div className="money-input">
-
-                <span>
-                    ₦
-                </span>
-
-                <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="0.00"
-                    value={value}
-                    onChange={
-                        event =>
-                            onChange(
-                                event.target.value
-                            )
-                    }
-                />
-
-            </div>
-
-        </FormField>
     );
 }
 

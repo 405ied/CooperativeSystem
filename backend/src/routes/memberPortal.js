@@ -5,6 +5,7 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
+const PDFDocument = require("pdfkit");
 
 const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
@@ -345,6 +346,57 @@ router.get("/contribution-instruction", authenticateMember, async (req, res) => 
     } catch (error) {
         console.error("Member contribution instruction load error:", error);
         return res.status(500).json({ success: false, message: "Unable to load your contribution instruction." });
+    }
+});
+
+router.get("/pending-deposits", authenticateMember, async (req, res) => {
+    try {
+        const [rows] = await pool.query(`SELECT pending_deposit_id, payment_date, amount,
+            protected_amount, distributable_amount, compulsory_allocations,
+            external_reference, loan_payment, business_payment, target_savings, ordinary_savings,
+            status, allocation_due_at, member_authorized_at
+            FROM pending_member_deposits WHERE member_id = ?
+              AND status IN ('awaiting_member', 'ready_to_post') ORDER BY confirmed_at DESC`,
+        [req.member.memberId]);
+        return res.json({ success: true, deposits: rows.map(row => ({
+            pendingDepositId: row.pending_deposit_id, paymentDate: row.payment_date,
+            amount: Number(row.amount), protectedAmount: Number(row.protected_amount),
+            distributableAmount: Number(row.distributable_amount),
+            compulsoryAllocations: row.compulsory_allocations,
+            externalReference: row.external_reference,
+            loanPayment: Number(row.loan_payment), businessPayment: Number(row.business_payment),
+            targetSavings: Number(row.target_savings), ordinarySavings: Number(row.ordinary_savings),
+            status: row.status, allocationDueAt: row.allocation_due_at,
+            memberAuthorizedAt: row.member_authorized_at
+        })) });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to load deposits awaiting allocation." });
+    }
+});
+
+router.put("/pending-deposits/:pendingDepositId/allocation", authenticateMember, async (req, res) => {
+    try {
+        const id = Number(req.params.pendingDepositId);
+        const fields = ["loanPayment", "businessPayment", "targetSavings", "ordinarySavings"];
+        const values = Object.fromEntries(fields.map(field => [field, Number(req.body[field] || 0)]));
+        if (!id || fields.some(field => !Number.isFinite(values[field]) || values[field] < 0)) {
+            return res.status(400).json({ success: false, message: "Enter valid allocation amounts of zero or more." });
+        }
+        const [rows] = await pool.query("SELECT amount, distributable_amount, status FROM pending_member_deposits WHERE pending_deposit_id = ? AND member_id = ? LIMIT 1", [id, req.member.memberId]);
+        const deposit = rows[0];
+        if (!deposit) return res.status(404).json({ success: false, message: "Deposit not found." });
+        if (deposit.status !== "awaiting_member") return res.status(409).json({ success: false, message: "This allocation has already been authorized." });
+        const total = Number(fields.reduce((sum, field) => sum + values[field], 0).toFixed(2));
+        if (total <= 0 || total > Number(deposit.distributable_amount) + 0.009) {
+            return res.status(400).json({ success: false, message: "Your allocation must be greater than zero and cannot exceed the balance remaining after compulsory deductions." });
+        }
+        await pool.query(`UPDATE pending_member_deposits SET loan_payment = ?, business_payment = ?,
+            target_savings = ?, ordinary_savings = ?, status = 'ready_to_post', member_authorized_at = NOW()
+            WHERE pending_deposit_id = ? AND member_id = ? AND status = 'awaiting_member'`,
+        [values.loanPayment, values.businessPayment, values.targetSavings, values.ordinarySavings, id, req.member.memberId]);
+        return res.json({ success: true, message: "Allocation authorized and returned to the cooperative for final posting." });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to authorize this allocation." });
     }
 });
 
@@ -988,6 +1040,90 @@ router.post("/profile/photo", authenticateMember, memberPhotoUpload.single("phot
     } finally { connection.release(); }
 });
 
+const allocationLabels = {
+    registration_fee: "Registration Fee", bylaw_fee: "Bylaw Fee", passbook_fee: "Passbook Fee",
+    development_levy: "Development Levy", feasibility_levy: "Feasibility/Fine Levy",
+    shares: "Share Capital", financing_repayment: "Loan Repayment",
+    internal_business_repayment: "Internal Business Repayment",
+    external_business_repayment: "External Business Repayment",
+    target_savings: "Target Savings", savings: "Ordinary Savings", admin_fee: "Administrative Fee"
+};
+
+async function loadMemberReceipt(receiptId, memberId) {
+    const [receipts] = await pool.query(`SELECT r.receipt_id, r.receipt_no,
+        DATE_FORMAT(r.receipt_date, '%Y-%m-%d') AS receipt_date, r.amount, r.purpose,
+        r.external_reference, r.status, pm.name AS payment_method_name,
+        m.membership_no, CONCAT(m.first_name, ' ', m.last_name) AS member_name
+        FROM receipts r JOIN payment_methods pm ON pm.payment_method_id = r.payment_method_id
+        JOIN members m ON m.member_id = r.member_id
+        WHERE r.receipt_id = ? AND r.member_id = ? LIMIT 1`, [receiptId, memberId]);
+    if (!receipts.length) return null;
+    const [rows] = await pool.query(`SELECT allocation_type, SUM(amount) AS amount
+        FROM receipt_allocations WHERE receipt_id = ? GROUP BY allocation_type ORDER BY MIN(allocation_id)`, [receiptId]);
+    return { ...receipts[0], amount: Number(receipts[0].amount), allocations: rows.map(row => ({
+        type: row.allocation_type, label: allocationLabels[row.allocation_type] || row.allocation_type.replaceAll("_", " "), amount: Number(row.amount)
+    })) };
+}
+
+router.get("/transactions", authenticateMember, async (req, res) => {
+    try {
+        const [rows] = await pool.query(`SELECT receipt_id, receipt_no,
+            DATE_FORMAT(receipt_date, '%Y-%m-%d') AS receipt_date, amount, purpose,
+            external_reference, status FROM receipts WHERE member_id = ?
+            ORDER BY receipt_date DESC, receipt_id DESC`, [req.member.memberId]);
+        return res.json({ success: true, transactions: rows.map(row => ({
+            receiptId: row.receipt_id, receiptNo: row.receipt_no, receiptDate: row.receipt_date,
+            amount: Number(row.amount), purpose: row.purpose, externalReference: row.external_reference, status: row.status
+        })) });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to load your transactions." });
+    }
+});
+
+router.get("/transactions/:receiptId", authenticateMember, async (req, res) => {
+    try {
+        const receipt = await loadMemberReceipt(Number(req.params.receiptId), req.member.memberId);
+        if (!receipt) return res.status(404).json({ success: false, message: "Receipt not found." });
+        return res.json({ success: true, receipt: {
+            receiptId: receipt.receipt_id, receiptNo: receipt.receipt_no, receiptDate: receipt.receipt_date,
+            amount: receipt.amount, purpose: receipt.purpose, externalReference: receipt.external_reference,
+            status: receipt.status, paymentMethod: receipt.payment_method_name, allocations: receipt.allocations
+        } });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to load this receipt." });
+    }
+});
+
+router.get("/transactions/:receiptId/receipt.pdf", authenticateMember, async (req, res) => {
+    try {
+        const receipt = await loadMemberReceipt(Number(req.params.receiptId), req.member.memberId);
+        if (!receipt) return res.status(404).json({ success: false, message: "Receipt not found." });
+        const money = value => `NGN ${Number(value || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader("Content-Disposition", `attachment; filename="${receipt.receipt_no}.pdf"`);
+        const doc = new PDFDocument({ size: "A4", margin: 48, info: { Title: `Receipt ${receipt.receipt_no}` } });
+        doc.pipe(res);
+        doc.font("Helvetica-Bold").fontSize(16).text("NIS AL-AMEEN INTEREST-FREE", { align: "center" });
+        doc.fontSize(12).text("MULTIPURPOSE COOPERATIVE SOCIETY", { align: "center" });
+        doc.moveDown().fontSize(15).text("MEMBER PAYMENT RECEIPT", { align: "center" });
+        doc.moveDown().font("Helvetica").fontSize(10);
+        [["Receipt", receipt.receipt_no], ["Date", receipt.receipt_date], ["Member", receipt.member_name],
+            ["Membership No.", receipt.membership_no], ["Payment method", receipt.payment_method_name],
+            ["Reference", receipt.external_reference || "—"], ["Status", String(receipt.status).toUpperCase()]]
+            .forEach(([label, value]) => doc.font("Helvetica-Bold").text(`${label}: `, { continued: true }).font("Helvetica").text(String(value)));
+        doc.moveDown().font("Helvetica-Bold").fontSize(12).text("Allocation breakdown");
+        doc.moveDown(0.5).fontSize(10);
+        receipt.allocations.forEach(item => doc.font("Helvetica").text(item.label, { continued: true }).font("Helvetica-Bold").text(money(item.amount), { align: "right" }));
+        doc.moveDown().moveTo(48, doc.y).lineTo(547, doc.y).stroke();
+        doc.moveDown(0.5).font("Helvetica-Bold").fontSize(12).text("Total received", { continued: true }).text(money(receipt.amount), { align: "right" });
+        doc.moveDown(2).font("Helvetica").fontSize(9).fillColor("#555555").text("Generated securely from the member portal. This receipt reflects the cooperative ledger record.", { align: "center" });
+        doc.end();
+    } catch (error) {
+        if (!res.headersSent) return res.status(500).json({ success: false, message: "Unable to generate this receipt." });
+        res.end();
+    }
+});
+
 router.get("/me", authenticateMember, async (req, res) => {
     if (req.member.mustChangePassword) {
         return res.status(403).json({
@@ -1060,7 +1196,7 @@ router.get("/me", authenticateMember, async (req, res) => {
 
         const [receiptRows] = await pool.query(
             `
-            SELECT receipt_no, DATE_FORMAT(receipt_date, '%Y-%m-%d') AS receipt_date,
+            SELECT receipt_id, receipt_no, DATE_FORMAT(receipt_date, '%Y-%m-%d') AS receipt_date,
                    amount, purpose, status
             FROM receipts
             WHERE member_id = ?
@@ -1105,6 +1241,7 @@ router.get("/me", authenticateMember, async (req, res) => {
                     outstanding: Number(businessRows[0].outstanding || 0)
                 },
                 recentReceipts: receiptRows.map(row => ({
+                    receiptId: row.receipt_id,
                     receiptNo: row.receipt_no,
                     receiptDate: row.receipt_date,
                     amount: Number(row.amount),

@@ -172,6 +172,7 @@ function MemberPortalDashboard() {
                         <button type="button" onClick={() => navigate("/member/loans")}><span>Apply for a loan</span><small>Submit and track your request</small></button>
                         <button type="button" onClick={() => navigate("/member/business")}><span>Request a business</span><small>Submit and track cooperative goods</small></button>
                         <button type="button" onClick={() => navigate("/member/contribution")}><span>Set contribution sharing</span><small>Authorize your monthly allocation</small></button>
+                        <button type="button" onClick={() => navigate("/member/transactions")}><span>My transactions</span><small>View allocations and download receipts</small></button>
                     </div>
                 </section>
 
@@ -192,7 +193,7 @@ function MemberPortalDashboard() {
                     <div className="member-receipt-list">
                         {portal.recentReceipts.length === 0 && <p className="member-empty-state">No receipts found.</p>}
                         {portal.recentReceipts.map((receipt) => (
-                            <article key={receipt.receiptNo}>
+                            <article key={receipt.receiptNo} className="member-receipt-link" onClick={() => navigate("/member/transactions")}>
                                 <div><strong>{receipt.purpose}</strong><span>{receipt.receiptNo} · {receipt.receiptDate}</span></div>
                                 <div className="member-receipt-amount"><strong>{money(receipt.amount)}</strong><span>{receipt.status}</span></div>
                             </article>
