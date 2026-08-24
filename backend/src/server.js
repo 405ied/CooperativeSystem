@@ -111,8 +111,10 @@ if (fs.existsSync(frontendDist)) {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
-    console.log(
-        `Cooperative API running at http://localhost:${PORT}`
-    );
-});
+if (require.main === module) {
+    app.listen(PORT, () => {
+        console.log(`Cooperative API running at http://localhost:${PORT}`);
+    });
+}
+
+module.exports = app;
