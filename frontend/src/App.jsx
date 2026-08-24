@@ -1,0 +1,180 @@
+import {
+    BrowserRouter,
+    Routes,
+    Route,
+    Navigate,
+} from "react-router-dom";
+
+import Login from "./pages/Login";
+import Dashboard from "./pages/Dashboard";
+import Members from "./pages/Members";
+import MemberDetails from "./pages/MemberDetails";
+import Collections from "./pages/Collections";
+import Loans from "./pages/Loans";
+import LoanDetails from "./pages/LoanDetails";
+import InternalBusiness from "./pages/InternalBusiness";
+import InternalBusinessDetails from "./pages/InternalBusinessDetails";
+import ExternalBusiness from "./pages/ExternalBusiness";
+import ExternalBusinessDetails from "./pages/ExternalBusinessDetails";
+import Periods from "./pages/Periods";
+import Reports from "./pages/Reports";
+import MemberPortalLogin from "./pages/MemberPortalLogin";
+import MemberPortalDashboard from "./pages/MemberPortalDashboard";
+import MemberChangePassword from "./pages/MemberChangePassword";
+import MemberPortalAccess from "./pages/MemberPortalAccess";
+import MemberLoanApplications from "./pages/MemberLoanApplications";
+import MemberBusinessApplications from "./pages/MemberBusinessApplications";
+import MemberContributionInstruction from "./pages/MemberContributionInstruction";
+
+function ProtectedRoute({ children }) {
+    const token = localStorage.getItem("token");
+
+    return token
+        ? children
+        : <Navigate to="/login" replace />;
+}
+
+function MemberProtectedRoute({ children }) {
+    const token = localStorage.getItem("memberToken");
+    return token ? children : <Navigate to="/member/login" replace />;
+}
+
+function App() {
+    return (
+        <BrowserRouter>
+            <Routes>
+                <Route
+                    path="/login"
+                    element={<Login />}
+                />
+                <Route path="/member/login" element={<MemberPortalLogin />} />
+                <Route
+                    path="/member/change-password"
+                    element={<MemberProtectedRoute><MemberChangePassword /></MemberProtectedRoute>}
+                />
+                <Route
+                    path="/member/dashboard"
+                    element={<MemberProtectedRoute><MemberPortalDashboard /></MemberProtectedRoute>}
+                />
+                <Route
+                    path="/member/loans"
+                    element={<MemberProtectedRoute><MemberLoanApplications /></MemberProtectedRoute>}
+                />
+                <Route
+                    path="/member/business"
+                    element={<MemberProtectedRoute><MemberBusinessApplications /></MemberProtectedRoute>}
+                />
+                <Route
+                    path="/member/contribution"
+                    element={<MemberProtectedRoute><MemberContributionInstruction /></MemberProtectedRoute>}
+                />
+                <Route
+                    path="/member-access"
+                    element={<ProtectedRoute><MemberPortalAccess /></ProtectedRoute>}
+                />
+
+                <Route
+                    path="/dashboard"
+                    element={
+                        <ProtectedRoute>
+                            <Dashboard />
+                        </ProtectedRoute>
+                    }
+                />
+
+                <Route
+                    path="/"
+                    element={
+                        <Navigate
+                            to="/login"
+                            replace
+                        />
+                    }
+                />
+                <Route
+    path="/members"
+    element={
+        <ProtectedRoute>
+            <Members />
+        </ProtectedRoute>
+    }
+/>
+
+<Route
+    path="/members/:memberId"
+    element={
+        <ProtectedRoute>
+            <MemberDetails />
+        </ProtectedRoute>
+    }
+/>
+<Route
+    path="/collections"
+    element={
+        <ProtectedRoute>
+            <Collections />
+        </ProtectedRoute>
+    }
+/>
+<Route
+    path="/loans"
+    element={
+        <ProtectedRoute>
+            <Loans />
+        </ProtectedRoute>
+    }
+/>
+<Route
+    path="/loans/:financingId"
+    element={
+        <ProtectedRoute>
+            <LoanDetails />
+        </ProtectedRoute>
+    }
+/>
+<Route
+    path="/business"
+    element={
+        <ProtectedRoute>
+            <InternalBusiness />
+        </ProtectedRoute>
+    }
+/>
+<Route
+    path="/business/:businessId"
+    element={
+        <ProtectedRoute>
+            <InternalBusinessDetails />
+        </ProtectedRoute>
+    }
+/>
+<Route
+    path="/external-business"
+    element={
+        <ProtectedRoute>
+            <ExternalBusiness />
+        </ProtectedRoute>
+    }
+/>
+<Route
+    path="/external-business/:businessId"
+    element={
+        <ProtectedRoute>
+            <ExternalBusinessDetails />
+        </ProtectedRoute>
+    }
+/>
+<Route
+    path="/periods"
+    element={<ProtectedRoute><Periods /></ProtectedRoute>}
+/>
+<Route
+    path="/reports"
+    element={<ProtectedRoute><Reports /></ProtectedRoute>}
+/>
+            </Routes>
+        </BrowserRouter>
+    );
+}
+
+export default App;

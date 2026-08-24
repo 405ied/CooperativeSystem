@@ -1,0 +1,834 @@
+const express = require("express");
+const multer = require("multer");
+const XLSX = require("xlsx");
+const crypto = require("crypto");
+const pool = require("../db");
+
+const {
+    authenticateToken,
+    requireRole
+} = require("../middleware/auth");
+
+const router = express.Router();
+const memberImportUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+const MEMBER_IMPORT_COLUMNS = [
+    ["Membership Number", "membershipNo"], ["First Name", "firstName"], ["Middle Name", "middleName"],
+    ["Last Name", "lastName"], ["Phone", "phone"], ["Email", "email"], ["Gender", "gender"],
+    ["Date of Birth", "dateOfBirth"], ["Address", "address"], ["Occupation", "occupation"],
+    ["Employer", "employer"], ["Joined Date", "joinedDate"], ["Branch Code", "branchCode"],
+    ["Rank Code", "rankCode"], ["Actual Monthly Salary", "actualMonthlySalary"],
+    ["Next of Kin Name", "nextOfKinName"], ["Next of Kin Relationship", "nextOfKinRelationship"],
+    ["Next of Kin Phone", "nextOfKinPhone"], ["Next of Kin Email", "nextOfKinEmail"],
+    ["Next of Kin Address", "nextOfKinAddress"]
+];
+const normalizeImportHeader = (value) => String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+const importDate = (value) => {
+    if (!value) return "";
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+};
+
+const onboardingSchemaMissing = (error) => error?.code === "ER_NO_SUCH_TABLE";
+
+function stagingRowsFromWorkbook(workbook, referenceData) {
+    const sheet = workbook.Sheets["Existing Members"];
+    if (!sheet) return [{ sheetName: "Existing Members", rowType: "member", sourceRow: 1, membershipNo: "", payload: {}, errors: ["Existing Members sheet is missing."], warnings: [], validationStatus: "invalid" }];
+    const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null, raw: true });
+    const headers = new Map((matrix[0] || []).map((value, index) => [normalizeImportHeader(value), index]));
+    const missing = MEMBER_IMPORT_COLUMNS.filter(([label]) => !headers.has(normalizeImportHeader(label))).map(([label]) => label);
+    if (missing.length) return [{ sheetName: "Existing Members", rowType: "member", sourceRow: 1, membershipNo: "", payload: {}, errors: [`Missing columns: ${missing.join(", ")}.`], warnings: [], validationStatus: "invalid" }];
+
+    const seenMemberships = new Set();
+    const seenPhones = new Set();
+    const seenEmails = new Set();
+    return matrix.slice(1).map((source, index) => {
+        const data = Object.fromEntries(MEMBER_IMPORT_COLUMNS.map(([label, key]) => [key, source[headers.get(normalizeImportHeader(label))] ?? ""]));
+        if (!Object.values(data).some((value) => String(value ?? "").trim())) return null;
+        data.membershipNo = String(data.membershipNo || "").trim();
+        data.phone = String(data.phone || "").trim();
+        data.email = String(data.email || "").trim();
+        data.joinedDate = importDate(data.joinedDate);
+        data.dateOfBirth = importDate(data.dateOfBirth);
+        data.actualMonthlySalary = data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
+        const errors = [];
+        const warnings = [];
+        for (const [key, label] of [["membershipNo", "Membership Number"], ["firstName", "First Name"], ["lastName", "Last Name"], ["phone", "Phone"], ["joinedDate", "Joined Date"]]) if (!String(data[key] || "").trim()) errors.push(`${label} is required.`);
+        const membershipKey = normalizeImportHeader(data.membershipNo);
+        const phoneKey = normalizeImportHeader(data.phone);
+        const emailKey = normalizeImportHeader(data.email);
+        if (membershipKey && (referenceData.existingMemberships.has(membershipKey) || seenMemberships.has(membershipKey))) errors.push("Membership number already exists or is duplicated in this file.");
+        if (phoneKey && (referenceData.existingPhones.has(phoneKey) || seenPhones.has(phoneKey))) errors.push("Phone already exists or is duplicated in this file.");
+        if (emailKey && (referenceData.existingEmails.has(emailKey) || seenEmails.has(emailKey))) errors.push("Email already exists or is duplicated in this file.");
+        if (membershipKey) seenMemberships.add(membershipKey);
+        if (phoneKey) seenPhones.add(phoneKey);
+        if (emailKey) seenEmails.add(emailKey);
+        if (data.rankCode && !referenceData.validRanks.has(normalizeImportHeader(data.rankCode))) errors.push("Rank Code is not configured or active.");
+        if (data.branchCode && !referenceData.validBranches.has(normalizeImportHeader(data.branchCode))) errors.push("Branch Code is not configured or active.");
+        if (data.actualMonthlySalary !== null && (!Number.isFinite(data.actualMonthlySalary) || data.actualMonthlySalary <= 0)) errors.push("Actual Monthly Salary must be a positive amount.");
+        if (!data.rankCode && !data.actualMonthlySalary) warnings.push("Rank and actual salary are both missing; loan eligibility will remain unavailable.");
+        if (!data.nextOfKinName || !data.nextOfKinPhone) warnings.push("Next-of-kin name or phone is incomplete.");
+        return { sheetName: "Existing Members", rowType: "member", sourceRow: index + 2, membershipNo: data.membershipNo, payload: data, errors, warnings, validationStatus: errors.length ? "invalid" : warnings.length ? "review" : "valid" };
+    }).filter(Boolean);
+}
+
+router.get(
+    "/",
+    authenticateToken,
+    async (req, res) => {
+        try {
+            const [members] = await pool.query(`
+                SELECT
+                    m.member_id,
+                    m.membership_no,
+                    m.first_name,
+                    m.middle_name,
+                    m.last_name,
+                    m.phone,
+                    m.email,
+                    m.gender,
+                    m.joined_date,
+                    m.status,
+                    b.branch_name
+                FROM members m
+                LEFT JOIN branches b
+                    ON b.branch_id = m.branch_id
+                ORDER BY m.member_id DESC
+            `);
+
+            return res.json({
+                success: true,
+                count: members.length,
+                data: members
+            });
+
+        } catch (error) {
+            console.error("Get members error:", error);
+
+            return res.status(500).json({
+                success: false,
+                message: "Unable to retrieve members."
+            });
+        }
+    }
+);
+
+router.post(
+    "/",
+    authenticateToken,
+    requireRole(
+        "Super Administrator",
+        "Member Officer",
+        "Manager"
+    ),
+    async (req, res) => {
+
+        const connection = await pool.getConnection();
+
+        try {
+            await connection.beginTransaction();
+
+            const {
+                branchId,
+                membershipNo,
+                firstName,
+                middleName,
+                lastName,
+                phone,
+                email,
+                gender,
+                dateOfBirth,
+                address,
+                occupation,
+                employer,
+                joinedDate
+            } = req.body;
+
+            if (
+                !membershipNo ||
+                !firstName ||
+                !lastName ||
+                !phone ||
+                !joinedDate
+            ) {
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Membership number, first name, last name, phone and joined date are required."
+                });
+            }
+
+            const [memberResult] = await connection.query(
+                `
+                INSERT INTO members
+                (
+                    branch_id,
+                    membership_no,
+                    first_name,
+                    middle_name,
+                    last_name,
+                    phone,
+                    email,
+                    gender,
+                    date_of_birth,
+                    address,
+                    occupation,
+                    employer,
+                    joined_date,
+                    status
+                )
+                VALUES
+                (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active'
+                )
+                `,
+                [
+                    branchId || null,
+                    membershipNo,
+                    firstName,
+                    middleName || null,
+                    lastName,
+                    phone,
+                    email || null,
+                    gender || null,
+                    dateOfBirth || null,
+                    address || null,
+                    occupation || null,
+                    employer || null,
+                    joinedDate
+                ]
+            );
+
+            const memberId = memberResult.insertId;
+
+            const [accountTypes] = await connection.query(
+                `
+                SELECT
+                    account_type_id,
+                    code
+                FROM member_account_types
+                WHERE code IN ('ORD_SAV', 'TGT_SAV', 'SHARES')
+                  AND is_active = TRUE
+                `
+            );
+
+            if (accountTypes.length !== 3) {
+                throw new Error(
+                    "Required member account types are not fully configured."
+                );
+            }
+
+            for (const accountType of accountTypes) {
+                const accountNo =
+                    `${membershipNo}-${accountType.code}`;
+
+                await connection.query(
+                    `
+                    INSERT INTO member_accounts
+                    (
+                        member_id,
+                        account_type_id,
+                        account_no,
+                        opened_date,
+                        status
+                    )
+                    VALUES
+                    (?, ?, ?, ?, 'active')
+                    `,
+                    [
+                        memberId,
+                        accountType.account_type_id,
+                        accountNo,
+                        joinedDate
+                    ]
+                );
+            }
+
+            await connection.commit();
+
+            return res.status(201).json({
+                success: true,
+                message:
+                    "Member registered and default accounts created successfully.",
+                memberId
+            });
+
+        } catch (error) {
+            await connection.rollback();
+
+            console.error("Create member error:", error);
+
+            if (error.code === "ER_DUP_ENTRY") {
+                return res.status(409).json({
+                    success: false,
+                    message:
+                        "Membership number, phone, email or account number already exists."
+                });
+            }
+
+            return res.status(500).json({
+                success: false,
+                message:
+                    error.message ||
+                    "Unable to register member."
+            });
+
+        } finally {
+            connection.release();
+        }
+    }
+);
+
+router.get(
+    "/imports/template",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager", "Member Officer", "Accountant"),
+    (req, res) => {
+        const workbook = XLSX.utils.book_new();
+        const worksheet = XLSX.utils.aoa_to_sheet([
+            MEMBER_IMPORT_COLUMNS.map(([label]) => label),
+            ["COOP-0001", "Amina", "", "Ibrahim", "08000000000", "", "female", "1985-01-15", "", "Officer", "Nigeria Immigration Service", "2020-01-01", "", "SI", 270000, "Example Contact", "Spouse", "08000000001", "", ""]
+        ]);
+        worksheet["!cols"] = MEMBER_IMPORT_COLUMNS.map(([label]) => ({ wch: Math.max(label.length + 2, 16) }));
+        const instructions = XLSX.utils.aoa_to_sheet([
+            ["Existing Member Onboarding Template"],
+            ["Purpose", "Collect each existing member's current personal, contact, employment, rank, salary, and next-of-kin information."],
+            ["Required", "Membership Number, First Name, Last Name, Phone, Joined Date."],
+            ["Dates", "Use YYYY-MM-DD."],
+            ["Rank / branch", "Use configured Rank Code and Branch Code values. Unknown codes are blocked."],
+            ["One current record", "Provide one row per member using the member's latest verified information. Do not add promotion or transaction-history rows."],
+            ["Financial history", "Do not enter loans, businesses, dividends, savings, shares, levies, benefits, orders, opening balances, or historical transaction dates."],
+            ["Official source", "Financial and transaction history will be imported separately from personal ledgers and accounting books controlled by the Financial Secretary."],
+            ["Posting", "Preview and staging do not create or update members. A separate approved import action will be required later."],
+            ["Example rows", "Delete or replace every example row before previewing a real batch."]
+        ]);
+        instructions["!cols"] = [{ wch: 22 }, { wch: 110 }];
+        XLSX.utils.book_append_sheet(workbook, instructions, "Instructions");
+        XLSX.utils.book_append_sheet(workbook, worksheet, "Existing Members");
+        const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
+        res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        res.setHeader("Content-Disposition", "attachment; filename=existing-member-onboarding-template.xlsx");
+        return res.send(buffer);
+    }
+);
+
+router.post(
+    "/imports/preview",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager", "Member Officer", "Accountant"),
+    memberImportUpload.single("workbook"),
+    async (req, res) => {
+        try {
+            if (!req.file) return res.status(400).json({ success: false, message: "An onboarding .xlsx workbook is required." });
+            const workbook = XLSX.read(req.file.buffer, { type: "buffer", cellDates: true });
+            if (!workbook.SheetNames.includes("Existing Members")) return res.status(422).json({ success: false, message: "The Existing Members worksheet is required." });
+            const sheetName = "Existing Members";
+            const matrix = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: null, raw: true });
+            if (!matrix.length) return res.status(422).json({ success: false, message: "The onboarding worksheet is empty." });
+            const headerMap = new Map(matrix[0].map((header, index) => [normalizeImportHeader(header), index]));
+            const missingHeaders = MEMBER_IMPORT_COLUMNS.filter(([label]) => !headerMap.has(normalizeImportHeader(label))).map(([label]) => label);
+            if (missingHeaders.length) return res.status(422).json({ success: false, message: `Required template columns are missing: ${missingHeaders.join(", ")}.` });
+
+            const [existingMembers, ranks, branches] = await Promise.all([
+                pool.query("SELECT membership_no, phone, email FROM members"),
+                pool.query("SELECT rank_code FROM nis_ranks WHERE is_active = TRUE"),
+                pool.query("SELECT branch_code FROM branches WHERE is_active = TRUE")
+            ]);
+            const existingMemberships = new Set(existingMembers[0].map((row) => normalizeImportHeader(row.membership_no)));
+            const existingPhones = new Set(existingMembers[0].map((row) => normalizeImportHeader(row.phone)).filter(Boolean));
+            const existingEmails = new Set(existingMembers[0].map((row) => normalizeImportHeader(row.email)).filter(Boolean));
+            const validRanks = new Set(ranks[0].map((row) => normalizeImportHeader(row.rank_code)));
+            const validBranches = new Set(branches[0].map((row) => normalizeImportHeader(row.branch_code)));
+            const seenMemberships = new Set();
+            const seenPhones = new Set();
+            const seenEmails = new Set();
+            const rows = matrix.slice(1).map((source, index) => {
+                const data = Object.fromEntries(MEMBER_IMPORT_COLUMNS.map(([label, key]) => [key, source[headerMap.get(normalizeImportHeader(label))] ?? ""]));
+                if (!Object.values(data).some((value) => String(value ?? "").trim())) return null;
+                data.membershipNo = String(data.membershipNo || "").trim();
+                data.phone = String(data.phone || "").trim();
+                data.email = String(data.email || "").trim();
+                data.joinedDate = importDate(data.joinedDate);
+                data.dateOfBirth = importDate(data.dateOfBirth);
+                data.actualMonthlySalary = data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
+                const errors = [];
+                const warnings = [];
+                for (const [key, label] of [["membershipNo", "Membership Number"], ["firstName", "First Name"], ["lastName", "Last Name"], ["phone", "Phone"], ["joinedDate", "Joined Date"]]) {
+                    if (!String(data[key] || "").trim()) errors.push(`${label} is required.`);
+                }
+                const membershipKey = normalizeImportHeader(data.membershipNo);
+                const phoneKey = normalizeImportHeader(data.phone);
+                const emailKey = normalizeImportHeader(data.email);
+                if (membershipKey && (existingMemberships.has(membershipKey) || seenMemberships.has(membershipKey))) errors.push("Membership number already exists or is duplicated in this file.");
+                if (phoneKey && (existingPhones.has(phoneKey) || seenPhones.has(phoneKey))) errors.push("Phone already exists or is duplicated in this file.");
+                if (emailKey && (existingEmails.has(emailKey) || seenEmails.has(emailKey))) errors.push("Email already exists or is duplicated in this file.");
+                if (membershipKey) seenMemberships.add(membershipKey);
+                if (phoneKey) seenPhones.add(phoneKey);
+                if (emailKey) seenEmails.add(emailKey);
+                if (data.rankCode && !validRanks.has(normalizeImportHeader(data.rankCode))) errors.push("Rank Code is not configured or active.");
+                if (data.branchCode && !validBranches.has(normalizeImportHeader(data.branchCode))) errors.push("Branch Code is not configured or active.");
+                if (data.actualMonthlySalary !== null && (!Number.isFinite(data.actualMonthlySalary) || data.actualMonthlySalary <= 0)) errors.push("Actual Monthly Salary must be a positive amount.");
+                if (!data.rankCode && !data.actualMonthlySalary) warnings.push("Rank and actual salary are both missing; loan eligibility will remain unavailable.");
+                if (!data.nextOfKinName || !data.nextOfKinPhone) warnings.push("Next-of-kin name or phone is incomplete.");
+                return { sourceRow: index + 2, data, errors, warnings, validationStatus: errors.length ? "invalid" : warnings.length ? "review" : "valid" };
+            }).filter(Boolean);
+            const summary = rows.reduce((total, row) => ({
+                records: total.records + 1,
+                valid: total.valid + (row.validationStatus === "valid" ? 1 : 0),
+                review: total.review + (row.validationStatus === "review" ? 1 : 0),
+                invalid: total.invalid + (row.validationStatus === "invalid" ? 1 : 0)
+            }), { records: 0, valid: 0, review: 0, invalid: 0 });
+            return res.json({ success: true, fileName: req.file.originalname, sheetName, summary, rows, importState: "preview_only", financialBalancesAccepted: false, financialHistoryAccepted: false });
+        } catch (error) {
+            return res.status(422).json({ success: false, message: `Unable to preview the onboarding workbook: ${error.message}` });
+        }
+    }
+);
+
+router.get(
+    "/imports/batches",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager", "Member Officer", "Accountant"),
+    async (req, res) => {
+        try {
+            const [rows] = await pool.query(`
+                SELECT b.*, c.full_name AS created_by_name,
+                       r.full_name AS reviewed_by_name
+                FROM member_onboarding_batches b
+                LEFT JOIN users c ON c.user_id = b.created_by
+                LEFT JOIN users r ON r.user_id = b.reviewed_by
+                ORDER BY b.batch_id DESC
+            `);
+            return res.json({ success: true, data: rows });
+        } catch (error) {
+            if (onboardingSchemaMissing(error)) return res.status(503).json({ success: false, migrationRequired: "backend/sql/005_member_onboarding_staging.sql", message: "Member onboarding staging tables are not installed." });
+            return res.status(500).json({ success: false, message: "Unable to load onboarding batches." });
+        }
+    }
+);
+
+router.post(
+    "/imports/stage",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager", "Member Officer", "Accountant"),
+    memberImportUpload.single("workbook"),
+    async (req, res) => {
+        const connection = await pool.getConnection();
+        try {
+            if (!req.file) return res.status(400).json({ success: false, message: "An onboarding .xlsx workbook is required." });
+            const workbook = XLSX.read(req.file.buffer, { type: "buffer", cellDates: true });
+            const [existingMembers, ranks, branches] = await Promise.all([
+                connection.query("SELECT membership_no, phone, email FROM members"),
+                connection.query("SELECT rank_code FROM nis_ranks WHERE is_active = TRUE"),
+                connection.query("SELECT branch_code FROM branches WHERE is_active = TRUE")
+            ]);
+            const referenceData = {
+                existingMemberships: new Set(existingMembers[0].map((row) => normalizeImportHeader(row.membership_no))),
+                existingPhones: new Set(existingMembers[0].map((row) => normalizeImportHeader(row.phone)).filter(Boolean)),
+                existingEmails: new Set(existingMembers[0].map((row) => normalizeImportHeader(row.email)).filter(Boolean)),
+                validRanks: new Set(ranks[0].map((row) => normalizeImportHeader(row.rank_code))),
+                validBranches: new Set(branches[0].map((row) => normalizeImportHeader(row.branch_code)))
+            };
+            const stagedRows = stagingRowsFromWorkbook(workbook, referenceData);
+            if (!stagedRows.length) return res.status(422).json({ success: false, message: "The workbook contains no onboarding records." });
+            const memberRows = stagedRows.filter((row) => row.rowType === "member" && row.sourceRow > 1);
+            const counts = stagedRows.reduce((result, row) => ({ ...result, [row.validationStatus]: result[row.validationStatus] + 1 }), { valid: 0, review: 0, invalid: 0 });
+            const fileHash = crypto.createHash("sha256").update(req.file.buffer).digest("hex");
+            await connection.beginTransaction();
+            const [batchResult] = await connection.query(`
+                INSERT INTO member_onboarding_batches
+                    (original_file_name, file_sha256, member_record_count, history_record_count, valid_count, review_count, invalid_count, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `, [req.file.originalname, fileHash, memberRows.length, 0, counts.valid, counts.review, counts.invalid, req.user.userId]);
+            for (const row of stagedRows) {
+                await connection.query(`
+                    INSERT INTO member_onboarding_rows
+                        (batch_id, sheet_name, row_type, source_row, membership_no, payload_json, errors_json, warnings_json, validation_status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                `, [batchResult.insertId, row.sheetName, row.rowType, row.sourceRow, row.membershipNo || null, JSON.stringify(row.payload), JSON.stringify(row.errors), JSON.stringify(row.warnings), row.validationStatus]);
+            }
+            await connection.commit();
+            return res.status(201).json({ success: true, message: "Current member information preserved in controlled staging. No live member or financial records were created.", batchId: batchResult.insertId, summary: { members: memberRows.length, ...counts }, postingAvailable: false, financialHistoryAccepted: false });
+        } catch (error) {
+            await connection.rollback();
+            if (error.code === "ER_DUP_ENTRY") return res.status(409).json({ success: false, message: "This exact workbook has already been staged." });
+            if (onboardingSchemaMissing(error)) return res.status(503).json({ success: false, migrationRequired: "backend/sql/005_member_onboarding_staging.sql", message: "Member onboarding staging tables are not installed." });
+            return res.status(422).json({ success: false, message: `Unable to stage the onboarding workbook: ${error.message}` });
+        } finally {
+            connection.release();
+        }
+    }
+);
+
+router.patch(
+    "/imports/batches/:batchId/review",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager"),
+    async (req, res) => {
+        const status = String(req.body.status || "").toLowerCase();
+        const notes = String(req.body.reviewNotes || "").trim();
+        if (!["approved", "rejected"].includes(status)) return res.status(400).json({ success: false, message: "Status must be approved or rejected." });
+        if (!notes) return res.status(400).json({ success: false, message: "Review notes are required." });
+        try {
+            const [result] = await pool.query(`
+                UPDATE member_onboarding_batches
+                SET status = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP, review_notes = ?
+                WHERE batch_id = ? AND status = 'staged'
+                  AND (? = 'rejected' OR invalid_count = 0)
+            `, [status, req.user.userId, notes, Number(req.params.batchId), status]);
+            if (!result.affectedRows) return res.status(409).json({ success: false, message: "Batch was already reviewed, was not found, or contains invalid rows that prevent approval." });
+            return res.json({ success: true, message: `Onboarding batch ${status}. Approval does not post records into live tables.`, postingAvailable: false });
+        } catch (error) {
+            if (onboardingSchemaMissing(error)) return res.status(503).json({ success: false, migrationRequired: "backend/sql/005_member_onboarding_staging.sql", message: "Member onboarding staging tables are not installed." });
+            return res.status(500).json({ success: false, message: "Unable to review onboarding batch." });
+        }
+    }
+);
+/*
+|--------------------------------------------------------------------------
+| NIS RANK OPTIONS
+|--------------------------------------------------------------------------
+|
+| GET /api/members/options/ranks
+|
+*/
+
+router.get(
+    "/options/ranks",
+    authenticateToken,
+    requireRole(
+        "Super Administrator",
+        "Manager",
+        "Accountant"
+    ),
+    async (req, res) => {
+
+        const connection =
+            await pool.getConnection();
+
+        try {
+
+            const [rows] =
+                await connection.query(
+                    `
+                    SELECT
+                        rank_id,
+                        rank_code,
+                        rank_name,
+                        eligibility_salary
+
+                    FROM nis_ranks
+
+                    ORDER BY
+                        eligibility_salary,
+                        rank_id
+                    `
+                );
+
+
+            return res.json({
+                success: true,
+
+                ranks:
+                    rows.map(
+                        rank => ({
+                            rankId:
+                                rank.rank_id,
+
+                            rankCode:
+                                rank.rank_code,
+
+                            rankName:
+                                rank.rank_name,
+
+                            eligibilitySalary:
+                                Number(
+                                    rank.eligibility_salary
+                                )
+                        })
+                    )
+            });
+
+
+        } catch (error) {
+
+            console.error(
+                "Rank options error:",
+                error
+            );
+
+            return res.status(500).json({
+                success: false,
+
+                message:
+                    error.message ||
+                    "Unable to load NIS ranks."
+            });
+
+        } finally {
+
+            connection.release();
+        }
+    }
+);
+/*
+|--------------------------------------------------------------------------
+| UPDATE MEMBER RANK / SALARY
+|--------------------------------------------------------------------------
+|
+| PATCH /api/members/:memberId/eligibility
+|
+*/
+
+router.patch(
+    "/:memberId/eligibility",
+    authenticateToken,
+    requireRole(
+        "Super Administrator",
+        "Manager"
+    ),
+    async (req, res) => {
+
+        const connection =
+            await pool.getConnection();
+
+        try {
+
+            await connection.beginTransaction();
+
+
+            const memberId =
+                Number(
+                    req.params.memberId
+                );
+
+            const rankId =
+                Number(
+                    req.body.rankId
+                );
+
+            const actualMonthlySalary =
+                req.body.actualMonthlySalary ===
+                    null ||
+                req.body.actualMonthlySalary ===
+                    "" ||
+                req.body.actualMonthlySalary ===
+                    undefined
+
+                    ? null
+
+                    : Number(
+                        req.body.actualMonthlySalary
+                    );
+
+
+            if (
+                !memberId ||
+                !rankId
+            ) {
+
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+
+                    message:
+                        "Valid member ID and rank ID are required."
+                });
+            }
+
+
+            if (
+                actualMonthlySalary !== null &&
+                (
+                    !Number.isFinite(
+                        actualMonthlySalary
+                    ) ||
+                    actualMonthlySalary <= 0
+                )
+            ) {
+
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+
+                    message:
+                        "Actual monthly salary must be greater than zero."
+                });
+            }
+
+
+            /*
+             * Confirm member.
+             */
+
+            const [memberRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        member_id,
+                        membership_no,
+                        first_name,
+                        last_name
+
+                    FROM members
+
+                    WHERE member_id = ?
+
+                    FOR UPDATE
+                    `,
+                    [memberId]
+                );
+
+
+            if (
+                memberRows.length === 0
+            ) {
+
+                await connection.rollback();
+
+                return res.status(404).json({
+                    success: false,
+
+                    message:
+                        "Member not found."
+                });
+            }
+
+
+            /*
+             * Confirm rank.
+             */
+
+            const [rankRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        rank_id,
+                        rank_code,
+                        rank_name,
+                        eligibility_salary
+
+                    FROM nis_ranks
+
+                    WHERE rank_id = ?
+
+                    LIMIT 1
+                    `,
+                    [rankId]
+                );
+
+
+            if (
+                rankRows.length === 0
+            ) {
+
+                await connection.rollback();
+
+                return res.status(404).json({
+                    success: false,
+
+                    message:
+                        "Selected NIS rank was not found."
+                });
+            }
+
+
+            const member =
+                memberRows[0];
+
+            const rank =
+                rankRows[0];
+
+
+            await connection.query(
+                `
+                UPDATE members
+
+                SET
+                    rank_id = ?,
+                    actual_monthly_salary = ?
+
+                WHERE member_id = ?
+                `,
+                [
+                    rankId,
+                    actualMonthlySalary,
+                    memberId
+                ]
+            );
+
+
+            await connection.commit();
+
+
+            return res.json({
+                success: true,
+
+                message:
+                    "Member rank and salary configuration updated successfully.",
+
+                member: {
+                    memberId:
+                        member.member_id,
+
+                    membershipNo:
+                        member.membership_no,
+
+                    memberName:
+                        `${member.first_name} ${member.last_name}`,
+
+                    rankId:
+                        rank.rank_id,
+
+                    rankCode:
+                        rank.rank_code,
+
+                    rankName:
+                        rank.rank_name,
+
+                    eligibilitySalary:
+                        Number(
+                            rank.eligibility_salary
+                        ),
+
+                    actualMonthlySalary,
+
+                    applicableSalary:
+                        actualMonthlySalary !== null
+                            ? actualMonthlySalary
+                            : Number(
+                                rank.eligibility_salary
+                            )
+                }
+            });
+
+
+        } catch (error) {
+
+            await connection.rollback();
+
+            console.error(
+                "Member eligibility update error:",
+                error
+            );
+
+            return res.status(500).json({
+                success: false,
+
+                message:
+                    error.message ||
+                    "Unable to update member eligibility configuration."
+            });
+
+        } finally {
+
+            connection.release();
+        }
+    }
+);
+
+module.exports = router;

@@ -1,0 +1,4795 @@
+const express = require("express");
+const pool = require("../db");
+
+const {
+    authenticateToken,
+    requireRole
+} = require("../middleware/auth");
+
+const router = express.Router();
+
+/*
+|--------------------------------------------------------------------------
+| MEMBER PAYMENT WATERFALL
+|--------------------------------------------------------------------------
+|
+| Allocation priority:
+|
+| 1. Feasibility/Fine Levy
+| 2. Development Levy arrears
+| 3. New-member onboarding charges
+|    - Registration Fee
+|    - Bylaw Fee
+|    - Passbook Fee
+| 4. Required Share Capital, capped at ₦20,000
+| 5. Due Internal Business installments
+| 6. Due Normal Loan installments
+| 7. Due Compassion Loan installments
+| 8. Member-directed Target Savings
+| 9. Remaining balance -> Ordinary Savings
+|
+*/
+
+router.post(
+    "/member-payment",
+    authenticateToken,
+    requireRole(
+        "Super Administrator",
+        "Manager",
+        "Accountant",
+        "Cashier"
+    ),
+    async (req, res) => {
+
+        const connection =
+            await pool.getConnection();
+
+        try {
+            await connection.beginTransaction();
+
+            const {
+                memberId,
+                paymentMethodId,
+                bankAccountId,
+                paymentDate,
+                totalAmount,
+                externalReference,
+                instructions: submittedInstructions = {}
+            } = req.body;
+
+            let instructions = submittedInstructions || {};
+
+            const receivedAmount =
+                Number(totalAmount);
+
+            if (
+                !memberId ||
+                !paymentMethodId ||
+                !paymentDate ||
+                !Number.isFinite(receivedAmount) ||
+                receivedAmount <= 0
+            ) {
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Member, payment method, payment date and a valid positive total amount are required."
+                });
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | MONEY HELPERS
+            |--------------------------------------------------------------------------
+            */
+
+            const toKobo = (value) =>
+                Math.round(
+                    (Number(value) || 0) * 100
+                );
+
+            const toNaira = (value) =>
+                Number(
+                    (
+                        Number(value) / 100
+                    ).toFixed(2)
+                );
+
+            let remainingKobo =
+                toKobo(receivedAmount);
+
+            if (!Object.values(instructions).some((value) => Number(value) > 0)) {
+                const [standingRows] = await connection.query(`
+                    SELECT loan_payment, business_payment, target_savings, ordinary_savings
+                    FROM member_contribution_instructions
+                    WHERE member_id = ? AND status = 'active'
+                    LIMIT 1
+                `, [memberId]);
+                if (standingRows[0]) {
+                    instructions = {
+                        loanPayment: Number(standingRows[0].loan_payment),
+                        businessPayment: Number(standingRows[0].business_payment),
+                        targetSavings: Number(standingRows[0].target_savings),
+                        ordinarySavings: Number(standingRows[0].ordinary_savings)
+                    };
+                }
+            }
+
+            const allocations = {
+                feasibilityLevy: 0,
+                developmentLevy: 0,
+
+                registrationFee: 0,
+                bylawFee: 0,
+                passbookFee: 0,
+
+                shares: 0,
+
+                normalLoan: 0,
+                compassionLoan: 0,
+                internalBusiness: 0,
+
+                targetSavings: 0,
+                ordinarySavings: 0
+            };
+
+            function allocateAvailable(
+                requestedAmount
+            ) {
+                const requestedKobo =
+                    Math.max(
+                        0,
+                        toKobo(
+                            requestedAmount
+                        )
+                    );
+
+                const allocatedKobo =
+                    Math.min(
+                        remainingKobo,
+                        requestedKobo
+                    );
+
+                remainingKobo -=
+                    allocatedKobo;
+
+                return toNaira(
+                    allocatedKobo
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | 1. VALIDATE MEMBER
+            |--------------------------------------------------------------------------
+            */
+
+            const [memberRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        member_id,
+                        membership_no,
+                        first_name,
+                        last_name,
+                        status
+                    FROM members
+                    WHERE member_id = ?
+                    LIMIT 1
+                    `,
+                    [memberId]
+                );
+
+            if (
+                memberRows.length === 0
+            ) {
+                await connection.rollback();
+
+                return res.status(404).json({
+                    success: false,
+                    message:
+                        "Member not found."
+                });
+            }
+
+            const member =
+                memberRows[0];
+
+            if (
+                member.status !== "active"
+            ) {
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Only active members may make this payment."
+                });
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | 2. VALIDATE PAYMENT METHOD
+            |--------------------------------------------------------------------------
+            */
+
+            const [methodRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        payment_method_id,
+                        code,
+                        name
+                    FROM payment_methods
+                    WHERE payment_method_id = ?
+                      AND is_active = TRUE
+                    LIMIT 1
+                    `,
+                    [paymentMethodId]
+                );
+
+            if (
+                methodRows.length === 0
+            ) {
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Invalid or inactive payment method."
+                });
+            }
+
+            const paymentMethod =
+                methodRows[0];
+
+                            /*
+            |--------------------------------------------------------------------------
+            | PAYMENT REFERENCE CONTROL
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                paymentMethod.code === "CHEQUE" &&
+                !externalReference
+            ) {
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Cheque number/reference is required for cheque transactions."
+                });
+            }
+
+            if (
+                paymentMethod.code === "BANK" &&
+                !externalReference
+            ) {
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Bank transfer reference is required."
+                });
+            }
+            
+            /*
+            |--------------------------------------------------------------------------
+            | 3. LOAD COOPERATIVE SETTINGS
+            |--------------------------------------------------------------------------
+            */
+
+            const [settingRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        setting_key,
+                        setting_value
+                    FROM system_settings
+                    WHERE setting_key IN (
+                        'feasibility_levy',
+                        'development_levy_monthly',
+                        'share_capital_required',
+                        'registration_fee',
+                        'bylaw_fee',
+                        'passbook_fee'
+                    )
+                    `
+                );
+
+            const settings = {};
+
+            for (
+                const row of settingRows
+            ) {
+                settings[
+                    row.setting_key
+                ] =
+                    Number(
+                        row.setting_value
+                    );
+            }
+
+            const feasibilityLevy =
+                Number(
+                    settings.feasibility_levy
+                    || 50
+                );
+
+            const shareCapitalCap =
+                Number(
+                    settings.share_capital_required
+                    || 20000
+                );
+
+            /*
+            |--------------------------------------------------------------------------
+            | 4. DETERMINE CASH / BANK GL ACCOUNT
+            |--------------------------------------------------------------------------
+            |
+            | CASH is exceptional and posts to Cash on Hand (1010).
+            |
+            | BANK, POS, CHECKOFF and CHEQUE must be tied to an actual
+            | cooperative bank account.
+            |
+            */
+
+            let cashOrBankAccountId;
+
+            if (
+                paymentMethod.code === "CASH"
+            ) {
+
+                const [cashRows] =
+                    await connection.query(
+                        `
+                        SELECT account_id
+                        FROM chart_of_accounts
+                        WHERE account_code = '1010'
+                          AND is_active = TRUE
+                        LIMIT 1
+                        `
+                    );
+
+                if (
+                    cashRows.length === 0
+                ) {
+                    throw new Error(
+                        "Cash on Hand account 1010 is not configured."
+                    );
+                }
+
+                cashOrBankAccountId =
+                    cashRows[0].account_id;
+
+            } else {
+
+                if (!bankAccountId) {
+                    await connection.rollback();
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            `${paymentMethod.name} requires a cooperative bank account.`
+                    });
+                }
+
+                const [bankRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            bank_account_id,
+                            bank_name,
+                            account_name,
+                            account_number,
+                            coa_account_id
+                        FROM bank_accounts
+                        WHERE bank_account_id = ?
+                          AND is_active = TRUE
+                        LIMIT 1
+                        `,
+                        [bankAccountId]
+                    );
+
+                if (
+                    bankRows.length === 0
+                ) {
+                    await connection.rollback();
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "Selected cooperative bank account is invalid or inactive."
+                    });
+                }
+
+                if (
+                    !bankRows[0].coa_account_id
+                ) {
+                    throw new Error(
+                        "Selected bank account has no General Ledger account assigned."
+                    );
+                }
+
+                cashOrBankAccountId =
+                    bankRows[0].coa_account_id;
+            }
+            /*
+            |--------------------------------------------------------------------------
+            | 5. LOAD REQUIRED GL ACCOUNTS
+            |--------------------------------------------------------------------------
+            */
+
+            const [glAccounts] =
+                await connection.query(
+                    `
+                    SELECT
+                        account_code,
+                        account_id
+                    FROM chart_of_accounts
+                    WHERE account_code IN (
+                        '1100',
+                        '1110',
+                        '1130',
+                        '2010',
+                        '2020',
+                        '3010',
+                        '4070',
+                        '4080',
+                        '4090',
+                        '4100'
+                    )
+                      AND is_active = TRUE
+                    `
+                );
+
+            const gl = {};
+
+            for (
+                const account of glAccounts
+            ) {
+                gl[
+                    account.account_code
+                ] =
+                    account.account_id;
+            }
+
+            const requiredGl = [
+                "1100",
+                "1130",
+                "2010",
+                "2020",
+                "3010",
+                "4070",
+                "4080",
+                "4090",
+                "4100"
+            ];
+
+            for (
+                const code of requiredGl
+            ) {
+                if (!gl[code]) {
+                    throw new Error(
+                        `Required GL account ${code} is not configured.`
+                    );
+                }
+            }    
+            
+            /*
+            |--------------------------------------------------------------------------
+            | DUPLICATE PAYMENT REFERENCE PROTECTION
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                externalReference &&
+                paymentMethod.code !== "CASH"
+            ) {
+
+                const [duplicateReferenceRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            receipt_id,
+                            receipt_no,
+                            receipt_date,
+                            amount,
+                            status
+
+                        FROM receipts
+
+                        WHERE external_reference = ?
+                          AND payment_method_id = ?
+
+                        LIMIT 1
+                        `,
+                        [
+                            externalReference,
+                            paymentMethodId
+                        ]
+                    );
+
+                if (
+                    duplicateReferenceRows.length > 0
+                ) {
+
+                    const existingReceipt =
+                        duplicateReferenceRows[0];
+
+                    await connection.rollback();
+
+                    return res.status(409).json({
+                        success: false,
+
+                        message:
+                            "This payment reference has already been recorded.",
+
+                        existingReceipt: {
+                            receiptId:
+                                existingReceipt.receipt_id,
+
+                            receiptNo:
+                                existingReceipt.receipt_no,
+
+                            amount:
+                                Number(
+                                    existingReceipt.amount
+                                ),
+
+                            status:
+                                existingReceipt.status
+                        }
+                    });
+                }
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | 6. CREATE JOURNAL + RECEIPT
+            |--------------------------------------------------------------------------
+            */
+
+            const uniquePart =
+                `${Date.now()}-${memberId}`;
+
+            const receiptNo =
+                `RCP-${uniquePart}`;
+
+            const journalReference =
+                `JNL-RCP-${uniquePart}`;
+
+            const [journalResult] =
+                await connection.query(
+                    `
+                    INSERT INTO journal_entries
+                    (
+                        entry_date,
+                        reference_no,
+                        source_type,
+                        source_id,
+                        description,
+                        status,
+                        created_by
+                    )
+                    VALUES
+                    (
+                        ?,
+                        ?,
+                        'member_payment',
+                        NULL,
+                        ?,
+                        'draft',
+                        ?
+                    )
+                    `,
+                    [
+                        paymentDate,
+                        journalReference,
+                        `Member payment ${member.membership_no}`,
+                        req.user.userId
+                    ]
+                );
+
+            const journalId =
+                journalResult.insertId;
+
+            const [receiptResult] =
+                await connection.query(
+                    `
+                    INSERT INTO receipts
+                    (
+                        receipt_no,
+                        member_id,
+                        receipt_date,
+                        payment_method_id,
+                        bank_account_id,
+                        amount,
+                        external_reference,
+                        purpose,
+                        status,
+                        journal_id,
+                        created_by
+                    )
+                    VALUES
+                    (
+                        ?, ?, ?, ?, ?, ?, ?,
+                        'Member payment - automatic allocation',
+                        'pending',
+                        ?,
+                        ?
+                    )
+                    `,
+                    [
+                        receiptNo,
+                        memberId,
+                        paymentDate,
+                        paymentMethodId,
+                        bankAccountId || null,
+                        receivedAmount,
+                        externalReference || null,
+                        journalId,
+                        req.user.userId
+                    ]
+                );
+
+            const receiptId =
+                receiptResult.insertId;
+
+            // Debit the full payment amount once.
+            await connection.query(
+                `
+                INSERT INTO journal_line_items
+                (
+                    journal_id,
+                    account_id,
+                    member_id,
+                    description,
+                    debit,
+                    credit
+                )
+                VALUES
+                (
+                    ?, ?, ?, ?,
+                    ?, 0.00
+                )
+                `,
+                [
+                    journalId,
+                    cashOrBankAccountId,
+                    memberId,
+                    `Payment received from ${member.membership_no}`,
+                    receivedAmount
+                ]
+            );
+
+            /*
+            |--------------------------------------------------------------------------
+            | HELPER: RECEIPT ALLOCATION
+            |--------------------------------------------------------------------------
+            */
+
+            async function addReceiptAllocation({
+                allocationType,
+                amount,
+                memberAccountId = null,
+                financingId = null,
+                levyId = null,
+                businessId = null,
+                onboardingChargeId = null
+            }) {
+
+                if (
+                    Number(amount) <= 0
+                ) {
+                    return null;
+                }
+
+                const [result] =
+                    await connection.query(
+                        `
+                        INSERT INTO receipt_allocations
+                        (
+                            receipt_id,
+                            allocation_type,
+                            member_account_id,
+                            financing_id,
+                            levy_id,
+                            business_id,
+                            onboarding_charge_id,
+                            amount
+                        )
+                        VALUES
+                        (
+                            ?, ?, ?, ?, ?, ?, ?, ?
+                        )
+                        `,
+                        [
+                            receiptId,
+                            allocationType,
+                            memberAccountId,
+                            financingId,
+                            levyId,
+                            businessId,
+                            onboardingChargeId,
+                            amount
+                        ]
+                    );
+
+                return result.insertId;
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | HELPER: CREDIT GENERAL LEDGER
+            |--------------------------------------------------------------------------
+            */
+
+            async function creditGl(
+                accountId,
+                amount,
+                narration
+            ) {
+
+                if (
+                    Number(amount) <= 0
+                ) {
+                    return;
+                }
+
+                await connection.query(
+                    `
+                    INSERT INTO journal_line_items
+                    (
+                        journal_id,
+                        account_id,
+                        member_id,
+                        description,
+                        debit,
+                        credit
+                    )
+                    VALUES
+                    (
+                        ?, ?, ?, ?,
+                        0.00, ?
+                    )
+                    `,
+                    [
+                        journalId,
+                        accountId,
+                        memberId,
+                        narration,
+                        amount
+                    ]
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | HELPER: POST TO MEMBER ACCOUNT
+            |--------------------------------------------------------------------------
+            */
+
+            async function postMemberAccount(
+                accountTypeCode,
+                allocationType,
+                amount,
+                glAccountId,
+                narration
+            ) {
+
+                if (
+                    Number(amount) <= 0
+                ) {
+                    return;
+                }
+
+                const [accountRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            ma.member_account_id
+                        FROM member_accounts ma
+                        JOIN member_account_types mat
+                            ON mat.account_type_id =
+                               ma.account_type_id
+                        WHERE ma.member_id = ?
+                          AND mat.code = ?
+                          AND ma.status = 'active'
+                        LIMIT 1
+                        `,
+                        [
+                            memberId,
+                            accountTypeCode
+                        ]
+                    );
+
+                if (
+                    accountRows.length === 0
+                ) {
+                    throw new Error(
+                        `${accountTypeCode} account is not configured for this member.`
+                    );
+                }
+
+                const memberAccountId =
+                    accountRows[0]
+                        .member_account_id;
+
+                await addReceiptAllocation({
+                    allocationType,
+                    amount,
+                    memberAccountId
+                });
+
+                await connection.query(
+                    `
+                    INSERT INTO member_ledger_entries
+                    (
+                        member_account_id,
+                        transaction_date,
+                        value_date,
+                        direction,
+                        amount,
+                        reference_no,
+                        source_type,
+                        source_id,
+                        narration
+                    )
+                    VALUES
+                    (
+                        ?, ?, ?,
+                        'credit',
+                        ?,
+                        ?,
+                        'receipt',
+                        ?,
+                        ?
+                    )
+                    `,
+                    [
+                        memberAccountId,
+                        paymentDate,
+                        paymentDate,
+                        amount,
+                        receiptNo,
+                        receiptId,
+                        narration
+                    ]
+                );
+
+                await creditGl(
+                    glAccountId,
+                    amount,
+                    narration
+                );
+            }                        
+            /*
+            |--------------------------------------------------------------------------
+            | PRIORITY 1: FEASIBILITY / FINE LEVY
+            |--------------------------------------------------------------------------
+            |
+            | ₦50 once per cooperative period.
+            |
+            | Cooperative month:
+            | 21st of current calendar month
+            | through 20th of next calendar month.
+            |
+            | If no qualifying payment occurs in that period,
+            | the fee does not accrue.
+            |
+            */
+
+            const [periodRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        period_id,
+                        period_year,
+                        period_month,
+                        period_name,
+
+                    DATE_FORMAT(
+                        start_date,
+                        '%Y-%m-%d'
+                    ) AS start_date,
+
+                    DATE_FORMAT(
+                        end_date,
+                        '%Y-%m-%d'
+                    ) AS end_date,
+
+                    status
+                    FROM cooperative_periods
+                    WHERE ? BETWEEN start_date AND end_date
+                    LIMIT 1
+                    `,
+                    [paymentDate]
+                );
+
+            if (
+                periodRows.length === 0
+            ) {
+                throw new Error(
+                    `No cooperative period is configured for payment date ${paymentDate}.`
+                );
+            }
+
+            const cooperativePeriod =
+                periodRows[0];
+            
+                /*
+|--------------------------------------------------------------------------
+| COOPERATIVE PERIOD POSTING LOCK
+|--------------------------------------------------------------------------
+|
+| A receipt may only be posted into an OPEN cooperative period.
+|
+*/
+
+if (
+    cooperativePeriod.status !==
+    "open"
+) {
+
+    await connection.rollback();
+
+    return res.status(409).json({
+        success: false,
+
+        message:
+            `The ${cooperativePeriod.period_name} cooperative period is closed. Reopen the period before posting transactions dated within it.`,
+
+        cooperativePeriod: {
+            periodId:
+                cooperativePeriod.period_id,
+
+            periodName:
+                cooperativePeriod.period_name,
+
+            status:
+                cooperativePeriod.status
+        }
+    });
+}
+
+            const [periodFeeRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        member_period_fee_id,
+                        feasibility_fee_due,
+                        feasibility_fee_paid,
+                        status
+                    FROM member_period_fees
+                    WHERE member_id = ?
+                      AND period_id = ?
+                    FOR UPDATE
+                    `,
+                    [
+                        memberId,
+                        cooperativePeriod.period_id
+                    ]
+                );
+
+            let periodFeeRecord = null;
+
+            if (
+                periodFeeRows.length === 0
+            ) {
+                const [periodFeeResult] =
+                    await connection.query(
+                        `
+                        INSERT INTO member_period_fees
+                        (
+                            member_id,
+                            period_id,
+                            feasibility_fee_due,
+                            feasibility_fee_paid,
+                            status,
+                            first_payment_date
+                        )
+                        VALUES
+                        (
+                            ?, ?, ?,
+                            0.00,
+                            'not_triggered',
+                            ?
+                        )
+                        `,
+                        [
+                            memberId,
+                            cooperativePeriod.period_id,
+                            feasibilityLevy,
+                            paymentDate
+                        ]
+                    );
+
+                periodFeeRecord = {
+                    member_period_fee_id:
+                        periodFeeResult.insertId,
+
+                    feasibility_fee_due:
+                        feasibilityLevy,
+
+                    feasibility_fee_paid:
+                        0,
+
+                    status:
+                        "not_triggered"
+                };
+
+            } else {
+                periodFeeRecord =
+                    periodFeeRows[0];
+            }
+
+            const feasibilityOutstanding =
+                Number(
+                    (
+                        Number(
+                            periodFeeRecord
+                                .feasibility_fee_due
+                        ) -
+                        Number(
+                            periodFeeRecord
+                                .feasibility_fee_paid
+                        )
+                    ).toFixed(2)
+                );
+
+            if (
+                feasibilityOutstanding > 0 &&
+                remainingKobo > 0
+            ) {
+                const feasibilityPaid =
+                    allocateAvailable(
+                        feasibilityOutstanding
+                    );
+
+                const newFeasibilityPaid =
+                    Number(
+                        (
+                            Number(
+                                periodFeeRecord
+                                    .feasibility_fee_paid
+                            ) +
+                            feasibilityPaid
+                        ).toFixed(2)
+                    );
+
+                const fullyPaid =
+                    newFeasibilityPaid >=
+                    Number(
+                        periodFeeRecord
+                            .feasibility_fee_due
+                    );
+
+                await connection.query(
+                    `
+                    UPDATE member_period_fees
+                    SET
+                        feasibility_fee_paid = ?,
+                        status = ?,
+                        first_payment_date =
+                            COALESCE(
+                                first_payment_date,
+                                ?
+                            )
+                    WHERE member_period_fee_id = ?
+                    `,
+                    [
+                        newFeasibilityPaid,
+
+                        fullyPaid
+                            ? "paid"
+                            : "partially_paid",
+
+                        paymentDate,
+
+                        periodFeeRecord
+                            .member_period_fee_id
+                    ]
+                );
+
+                allocations.feasibilityLevy =
+                    feasibilityPaid;
+
+                await addReceiptAllocation({
+                    allocationType:
+                        "feasibility_levy",
+
+                    amount:
+                        feasibilityPaid
+                });
+
+                await creditGl(
+                    gl["4070"],
+                    feasibilityPaid,
+                    `Feasibility/Fine Levy - ${cooperativePeriod.period_name}`
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | PRIORITY 2: DEVELOPMENT LEVY
+            |--------------------------------------------------------------------------
+            |
+            | Development Levy:
+            |
+            | - ₦300 per month
+            | - Unpaid amounts accumulate
+            | - Oldest outstanding month is settled first
+            | - Partial settlement is allowed
+            |
+            */
+
+            const [developmentLevies] =
+                await connection.query(
+                    `
+                    SELECT
+                        mml.levy_id,
+                        mml.period_year,
+                        mml.period_month,
+                        mml.development_levy_due,
+                        mml.development_levy_paid,
+
+                        (
+                            mml.development_levy_due -
+                            mml.development_levy_paid
+                        ) AS outstanding,
+
+                        cp.period_id,
+                        cp.period_name,
+                        cp.start_date,
+                        cp.end_date
+
+                    FROM member_monthly_levies mml
+
+                    JOIN cooperative_periods cp
+                        ON cp.period_year =
+                        mml.period_year
+
+                    AND cp.period_month =
+                        mml.period_month
+
+                    WHERE mml.member_id = ?
+
+                    AND mml.development_levy_paid <
+                        mml.development_levy_due
+
+                    AND cp.start_date <= ?
+
+                    ORDER BY
+                        cp.start_date ASC,
+                        mml.levy_id ASC
+
+                    FOR UPDATE
+                    `,
+                    [
+                        memberId,
+                        paymentDate
+                    ]
+                );
+
+
+            for (
+                const levy of
+                developmentLevies
+            ) {
+
+                if (
+                    remainingKobo <= 0
+                ) {
+                    break;
+                }
+
+                const outstanding =
+                    Number(
+                        levy.outstanding
+                    );
+
+                if (
+                    outstanding <= 0
+                ) {
+                    continue;
+                }
+
+
+                const paidNow =
+                    allocateAvailable(
+                        outstanding
+                    );
+
+
+                if (
+                    paidNow <= 0
+                ) {
+                    continue;
+                }
+
+
+                const newPaid =
+                    Number(
+                        (
+                            Number(
+                                levy.development_levy_paid
+                            ) +
+                            paidNow
+                        ).toFixed(2)
+                    );
+
+
+                const fullyPaid =
+                    newPaid >=
+                    Number(
+                        levy.development_levy_due
+                    );
+
+
+                const newStatus =
+                    fullyPaid
+                        ? "paid"
+                        : "partially_paid";
+
+
+                await connection.query(
+                    `
+                    UPDATE member_monthly_levies
+
+                    SET
+                        development_levy_paid = ?,
+
+                        status = ?,
+
+                        paid_date =
+                            CASE
+                                WHEN ? = 'paid'
+                                THEN ?
+                                ELSE NULL
+                            END
+
+                    WHERE levy_id = ?
+                    `,
+                    [
+                        newPaid,
+                        newStatus,
+                        newStatus,
+                        paymentDate,
+                        levy.levy_id
+                    ]
+                );
+
+
+                await addReceiptAllocation({
+                    allocationType:
+                        "development_levy",
+
+                    amount:
+                        paidNow,
+
+                    levyId:
+                        levy.levy_id
+                });
+
+
+                /*
+                 * Development Levy income was already
+                 * recognized when the monthly levy accrued.
+                 *
+                 * Therefore payment clears the Development
+                 * Levy Receivable account (1130).
+                 */
+
+                await creditGl(
+                    gl["1130"],
+                    paidNow,
+
+                    `Development Levy ${levy.period_year}-${String(
+                        levy.period_month
+                    ).padStart(2, "0")}`
+                );
+
+
+                allocations.developmentLevy =
+                    Number(
+                        (
+                            allocations.developmentLevy +
+                            paidNow
+                        ).toFixed(2)
+                    );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | PRIORITY 3: NEW-MEMBER ONBOARDING CHARGES
+            |--------------------------------------------------------------------------
+            |
+            | One-time charges:
+            |
+            | Registration Fee = ₦1,000
+            | Bylaw Fee        = ₦500
+            | Passbook Fee     = ₦500
+            |
+            | These are collected only while outstanding.
+            |
+            */
+
+            const [onboardingCharges] =
+                await connection.query(
+                    `
+                    SELECT
+                        onboarding_charge_id,
+                        charge_type,
+                        amount_due,
+                        amount_paid,
+
+                        (
+                            amount_due -
+                            amount_paid
+                        ) AS outstanding
+
+                    FROM member_onboarding_charges
+
+                    WHERE member_id = ?
+
+                      AND status IN (
+                          'unpaid',
+                          'partially_paid'
+                      )
+
+                    ORDER BY
+                        FIELD(
+                            charge_type,
+
+                            'registration_fee',
+                            'bylaw_fee',
+                            'passbook_fee'
+                        )
+
+                    FOR UPDATE
+                    `,
+                    [memberId]
+                );
+
+
+            /*
+             * Map each onboarding charge to
+             * its General Ledger account.
+             */
+
+            const onboardingGl = {
+
+                registration_fee:
+                    "4080",
+
+                bylaw_fee:
+                    "4090",
+
+                passbook_fee:
+                    "4100"
+            };
+
+
+            /*
+             * Map database charge types to
+             * receipt allocation types.
+             */
+
+            const onboardingAllocationType = {
+
+                registration_fee:
+                    "registration_fee",
+
+                bylaw_fee:
+                    "bylaw_fee",
+
+                passbook_fee:
+                    "passbook_fee"
+            };
+
+
+            /*
+             * Map database charge types to
+             * our response allocation object.
+             */
+
+            const onboardingAllocationField = {
+
+                registration_fee:
+                    "registrationFee",
+
+                bylaw_fee:
+                    "bylawFee",
+
+                passbook_fee:
+                    "passbookFee"
+            };
+
+
+            const onboardingNarration = {
+
+                registration_fee:
+                    "Registration Fee",
+
+                bylaw_fee:
+                    "Bylaw Fee",
+
+                passbook_fee:
+                    "Passbook Fee"
+            };
+
+
+            for (
+                const charge of
+                onboardingCharges
+            ) {
+
+                if (
+                    remainingKobo <= 0
+                ) {
+                    break;
+                }
+
+
+                const outstanding =
+                    Number(
+                        charge.outstanding
+                    );
+
+
+                if (
+                    outstanding <= 0
+                ) {
+                    continue;
+                }
+
+
+                const paidNow =
+                    allocateAvailable(
+                        outstanding
+                    );
+
+
+                if (
+                    paidNow <= 0
+                ) {
+                    continue;
+                }
+
+
+                const newPaid =
+                    Number(
+                        (
+                            Number(
+                                charge.amount_paid
+                            ) +
+                            paidNow
+                        ).toFixed(2)
+                    );
+
+
+                const fullyPaid =
+                    newPaid >=
+                    Number(
+                        charge.amount_due
+                    );
+
+
+                const newStatus =
+                    fullyPaid
+                        ? "paid"
+                        : "partially_paid";
+
+
+                await connection.query(
+                    `
+                    UPDATE member_onboarding_charges
+
+                    SET
+                        amount_paid = ?,
+
+                        status = ?,
+
+                        paid_date =
+                            CASE
+                                WHEN ? = 'paid'
+                                THEN ?
+                                ELSE NULL
+                            END
+
+                    WHERE onboarding_charge_id = ?
+                    `,
+                    [
+                        newPaid,
+                        newStatus,
+                        newStatus,
+                        paymentDate,
+                        charge.onboarding_charge_id
+                    ]
+                );
+
+
+                await addReceiptAllocation({
+
+                    allocationType:
+                        onboardingAllocationType[
+                            charge.charge_type
+                        ],
+
+                    amount:
+                        paidNow,
+
+                    onboardingChargeId:
+                        charge.onboarding_charge_id
+                });
+
+
+                await creditGl(
+
+                    gl[
+                        onboardingGl[
+                            charge.charge_type
+                        ]
+                    ],
+
+                    paidNow,
+
+                    onboardingNarration[
+                        charge.charge_type
+                    ]
+                );
+
+
+                const allocationField =
+                    onboardingAllocationField[
+                        charge.charge_type
+                    ];
+
+
+                allocations[
+                    allocationField
+                ] =
+                    Number(
+                        (
+                            allocations[
+                                allocationField
+                            ] +
+                            paidNow
+                        ).toFixed(2)
+                    );
+            }            /*
+            |--------------------------------------------------------------------------
+            | PRIORITY 4: REQUIRED SHARE CAPITAL
+            |--------------------------------------------------------------------------
+            |
+            | Current rule:
+            | Share Capital is capped at NGN 20,000.
+            |
+            | The system automatically allocates toward the outstanding
+            | Share Capital requirement until the member reaches the cap.
+            |
+            | It must never allocate beyond the configured cap.
+            |
+            */
+
+            if (
+                remainingKobo > 0 &&
+                shareCapitalCap > 0
+            ) {
+
+                const [shareRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            COALESCE(
+                                SUM(
+                                    CASE
+                                        WHEN mle.direction = 'credit'
+                                        THEN mle.amount
+                                        ELSE -mle.amount
+                                    END
+                                ),
+                                0
+                            ) AS share_balance
+
+                        FROM member_accounts ma
+
+                        JOIN member_account_types mat
+                            ON mat.account_type_id =
+                               ma.account_type_id
+
+                        LEFT JOIN member_ledger_entries mle
+                            ON mle.member_account_id =
+                               ma.member_account_id
+
+                        WHERE ma.member_id = ?
+                          AND mat.code = 'SHARES'
+                          AND ma.status = 'active'
+                        `,
+                        [memberId]
+                    );
+
+
+                const currentShares =
+                    Number(
+                        shareRows[0]
+                            ?.share_balance || 0
+                    );
+
+
+                const outstandingShareCapital =
+                    Math.max(
+                        0,
+                        Number(
+                            (
+                                shareCapitalCap -
+                                currentShares
+                            ).toFixed(2)
+                        )
+                    );
+
+
+                if (
+                    outstandingShareCapital > 0
+                ) {
+
+                    const sharePaid =
+                        allocateAvailable(
+                            outstandingShareCapital
+                        );
+
+
+                    if (
+                        sharePaid > 0
+                    ) {
+
+                        allocations.shares =
+                            sharePaid;
+
+
+                        await postMemberAccount(
+                            "SHARES",
+                            "shares",
+                            sharePaid,
+                            gl["3010"],
+                            "Required Share Capital Contribution"
+                        );
+                    }
+                }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | RESERVE PRIORITY 5: DUE INTERNAL BUSINESS INSTALLMENTS
+            |--------------------------------------------------------------------------
+            |
+            | Business recovery has priority over loan recovery. The rows are
+            | locked and their due balance is reserved before the loan loop runs.
+            | The existing business posting block below consumes this reserve.
+            |
+            */
+
+            let priorityBusinessInstallments = [];
+            let businessPriorityReserveKobo = 0;
+
+            if (
+                remainingKobo > 0 &&
+                gl["1110"]
+            ) {
+                try {
+                    const [rows] =
+                        await connection.query(
+                            `
+                            SELECT
+                                bi.business_installment_id,
+                                bi.business_id,
+                                bi.installment_no,
+                                bi.due_date,
+                                bi.amount_due,
+                                bi.amount_paid,
+                                (
+                                    bi.amount_due -
+                                    bi.amount_paid
+                                ) AS outstanding,
+                                bt.business_no
+                            FROM business_installments bi
+                            JOIN business_transactions bt
+                                ON bt.business_id = bi.business_id
+                            WHERE bt.member_id = ?
+                              AND bt.business_type = 'internal'
+                              AND bt.status = 'active'
+                              AND bi.status IN (
+                                  'pending',
+                                  'partially_paid',
+                                  'overdue'
+                              )
+                              AND bi.due_date <= ?
+                            ORDER BY
+                                bi.due_date ASC,
+                                bi.installment_no ASC
+                            FOR UPDATE
+                            `,
+                            [
+                                memberId,
+                                paymentDate
+                            ]
+                        );
+
+                    priorityBusinessInstallments = rows;
+
+                    const totalBusinessDueKobo =
+                        rows.reduce(
+                            (sum, installment) =>
+                                sum +
+                                Math.max(
+                                    0,
+                                    toKobo(
+                                        installment.outstanding
+                                    )
+                                ),
+                            0
+                        );
+
+                    businessPriorityReserveKobo =
+                        Math.min(
+                            remainingKobo,
+                            totalBusinessDueKobo
+                        );
+                } catch (error) {
+                    if (
+                        error.code !==
+                        "ER_NO_SUCH_TABLE"
+                    ) {
+                        throw error;
+                    }
+                }
+            }
+
+            function allocateAfterBusinessPriority(
+                requestedAmount
+            ) {
+                const requestedKobo =
+                    Math.max(
+                        0,
+                        toKobo(
+                            requestedAmount
+                        )
+                    );
+
+                const availableForLoansKobo =
+                    Math.max(
+                        0,
+                        remainingKobo -
+                        businessPriorityReserveKobo
+                    );
+
+                const allocatedKobo =
+                    Math.min(
+                        availableForLoansKobo,
+                        requestedKobo
+                    );
+
+                remainingKobo -= allocatedKobo;
+
+                return toNaira(
+                    allocatedKobo
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | PRIORITY 6: DUE NORMAL + COMPASSION LOAN INSTALLMENTS
+            |--------------------------------------------------------------------------
+            |
+            | Only ACTIVE loans are automatically collected.
+            |
+            | Only installments due on or before the payment date are treated
+            | as compulsory repayments.
+            |
+            | Oldest due installment is handled first.
+            |
+            */
+
+            const [loanInstallments] =
+                await connection.query(
+                    `
+                    SELECT
+                        fi.installment_id,
+                        fi.financing_id,
+                        fi.installment_no,
+                        fi.due_date,
+                        fi.total_due,
+                        fi.amount_paid,
+
+                        (
+                            fi.total_due -
+                            fi.amount_paid
+                        ) AS outstanding,
+
+                        fp.product_code,
+                        fp.product_name,
+
+                        fa.financing_no
+
+                    FROM financing_installments fi
+
+                    JOIN financing_accounts fa
+                        ON fa.financing_id =
+                           fi.financing_id
+
+                    JOIN financing_products fp
+                        ON fp.product_id =
+                           fa.product_id
+
+                    WHERE fa.member_id = ?
+
+                      AND fa.status = 'active'
+
+                      AND fi.status IN (
+                          'pending',
+                          'partially_paid',
+                          'overdue'
+                      )
+
+                      AND fi.due_date <= ?
+
+                      AND fp.product_code IN (
+                          'QH-001',
+                          'CL-001'
+                      )
+
+                    ORDER BY
+                        fi.due_date ASC,
+                        fi.installment_no ASC
+
+                    FOR UPDATE
+                    `,
+                    [
+                        memberId,
+                        paymentDate
+                    ]
+                );
+
+
+            /*
+             * Track loan accounts touched by this payment.
+             * After allocation, we will check whether any loan
+             * has become fully paid.
+             */
+
+            const touchedFinancingIds =
+                new Set();
+
+
+            for (
+                const installment of
+                loanInstallments
+            ) {
+
+                if (
+                    remainingKobo <= 0
+                ) {
+                    break;
+                }
+
+
+                const outstanding =
+                    Number(
+                        installment.outstanding
+                    );
+
+
+                if (
+                    outstanding <= 0
+                ) {
+                    continue;
+                }
+
+
+                const paidNow =
+                    allocateAfterBusinessPriority(
+                        outstanding
+                    );
+
+
+                if (
+                    paidNow <= 0
+                ) {
+                    continue;
+                }
+
+
+                const newPaid =
+                    Number(
+                        (
+                            Number(
+                                installment.amount_paid
+                            ) +
+                            paidNow
+                        ).toFixed(2)
+                    );
+
+
+                const installmentFullyPaid =
+                    newPaid >=
+                    Number(
+                        installment.total_due
+                    );
+
+
+                const newStatus =
+                    installmentFullyPaid
+                        ? "paid"
+                        : "partially_paid";
+
+
+                /*
+                 * Create receipt allocation.
+                 */
+
+                              const allocationId =
+                    await addReceiptAllocation({
+
+                        allocationType:
+                            "financing_repayment",
+
+                        amount:
+                            paidNow,
+
+                        financingId:
+                            installment.financing_id
+                    });
+
+
+                /*
+                 * Link this receipt allocation to the
+                 * exact financing installment being paid.
+                 */
+
+                await connection.query(
+                    `
+                    INSERT INTO installment_payments
+                    (
+                        installment_id,
+                        receipt_allocation_id,
+                        amount,
+                        payment_date
+                    )
+                    VALUES
+                    (
+                        ?, ?, ?, ?
+                    )
+                    `,
+                    [
+                        installment.installment_id,
+                        allocationId,
+                        paidNow,
+                        paymentDate
+                    ]
+                );
+
+
+                /*
+                 * Update the financing installment.
+                 */
+
+                await connection.query(
+                    `
+                    UPDATE financing_installments
+
+                    SET
+                        amount_paid = ?,
+
+                        status = ?,
+
+                        paid_date =
+                            CASE
+                                WHEN ? = 'paid'
+                                THEN ?
+                                ELSE NULL
+                            END
+
+                    WHERE installment_id = ?
+                    `,
+                    [
+                        newPaid,
+                        newStatus,
+                        newStatus,
+                        paymentDate,
+                        installment.installment_id
+                    ]
+                );
+
+
+                /*
+                 * Accounting:
+                 *
+                 * Dr Cash/Bank was already posted for
+                 * the full incoming receipt.
+                 *
+                 * Cr 1100 Member Interest-Free Loan Receivable
+                 * reduces the amount owed by the member.
+                 */
+
+                await creditGl(
+                    gl["1100"],
+                    paidNow,
+                    `Loan repayment ${installment.financing_no}`
+                );
+
+
+                /*
+                 * Split normal and compassion loan repayments
+                 * for reporting.
+                 */
+
+                if (
+                    installment.product_code ===
+                    "CL-001"
+                ) {
+
+                    allocations.compassionLoan =
+                        Number(
+                            (
+                                allocations.compassionLoan +
+                                paidNow
+                            ).toFixed(2)
+                        );
+
+                } else {
+
+                    allocations.normalLoan =
+                        Number(
+                            (
+                                allocations.normalLoan +
+                                paidNow
+                            ).toFixed(2)
+                        );
+                }
+
+
+                /*
+                 * Remember that this financing account
+                 * was touched so that we can check whether
+                 * it has now been completely repaid.
+                 */
+
+                touchedFinancingIds.add(
+                    installment.financing_id
+                );
+
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | CHECK WHETHER TO CLOSE LOANS
+            |--------------------------------------------------------------------------
+            */
+
+            for (
+                const financingId of
+                touchedFinancingIds
+            ) {
+
+                const [balanceRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            COALESCE(
+                                SUM(
+                                    total_due -
+                                    amount_paid
+                                ),
+                                0
+                            ) AS outstanding
+
+                        FROM financing_installments
+
+                        WHERE financing_id = ?
+                        `,
+                        [financingId]
+                    );
+
+
+                const outstanding =
+                    Number(
+                        balanceRows[0]
+                            ?.outstanding || 0
+                    );
+
+
+                if (
+                    outstanding <= 0.009
+                ) {
+
+                    await connection.query(
+                        `
+                        UPDATE financing_accounts
+
+                        SET status = 'fully_paid'
+
+                        WHERE financing_id = ?
+                        `,
+                        [financingId]
+                    );
+                }
+            }            /*
+            |--------------------------------------------------------------------------
+            | PRIORITY 5: DUE INTERNAL BUSINESS INSTALLMENTS
+            |--------------------------------------------------------------------------
+            |
+            | Internal Business rules:
+            |
+            | - Member only
+            | - 10% profit transaction
+            | - Maximum tenure handled elsewhere
+            | - Only ACTIVE internal business is auto-collected here
+            | - Only installments due on/before payment date are compulsory
+            |
+            */
+
+            if (
+                remainingKobo > 0 &&
+                gl["1110"]
+            ) {
+
+                try {
+
+                const businessInstallments =
+                    priorityBusinessInstallments;
+
+                             
+
+
+                    /*
+                     * Track total paid per business transaction
+                     * during this particular receipt.
+                     */
+
+                    const businessTotals =
+                        new Map();
+
+
+                    for (
+                        const installment of
+                        businessInstallments
+                    ) {
+
+                        if (
+                            remainingKobo <= 0
+                        ) {
+                            break;
+                        }
+
+
+                        const outstanding =
+                            Number(
+                                installment.outstanding
+                            );
+
+
+                        if (
+                            outstanding <= 0
+                        ) {
+                            continue;
+                        }
+
+
+                        const paidNow =
+                            allocateAvailable(
+                                outstanding
+                            );
+
+
+                        if (
+                            paidNow <= 0
+                        ) {
+                            continue;
+                        }
+
+
+                        const newPaid =
+                            Number(
+                                (
+                                    Number(
+                                        installment.amount_paid
+                                    ) +
+                                    paidNow
+                                ).toFixed(2)
+                            );
+
+
+                        const fullyPaid =
+                            newPaid >=
+                            Number(
+                                installment.amount_due
+                            );
+
+
+                        const newStatus =
+                            fullyPaid
+                                ? "paid"
+                                : "partially_paid";
+
+
+                        /*
+                         * Update exact business installment.
+                         */
+
+                        await connection.query(
+                            `
+                            UPDATE business_installments
+
+                            SET
+                                amount_paid = ?,
+
+                                status = ?,
+
+                                paid_date =
+                                    CASE
+                                        WHEN ? = 'paid'
+                                        THEN ?
+                                        ELSE NULL
+                                    END
+
+                            WHERE business_installment_id = ?
+                            `,
+                            [
+                                newPaid,
+                                newStatus,
+                                newStatus,
+                                paymentDate,
+                                installment
+                                    .business_installment_id
+                            ]
+                        );
+
+
+                        /*
+                         * Receipt allocation.
+                         */
+
+                        const allocationId =
+                            await addReceiptAllocation({
+                                allocationType:
+                                    "internal_business_repayment",
+
+                                amount:
+                                    paidNow,
+
+                                businessId:
+                                    installment.business_id
+    });
+
+                        await connection.query(
+                            `
+                                INSERT INTO business_installment_payments
+                            (
+                                business_installment_id,
+                                receipt_allocation_id,
+                                amount,
+                                payment_date
+                            )
+                            VALUES
+                            (
+                                ?, ?, ?, ?
+                            )
+                            `,
+                        [
+                            installment.business_installment_id,
+                            allocationId,
+                            paidNow,
+                            paymentDate
+    ]
+);
+
+
+                        /*
+                         * Accounting:
+                         *
+                         * Dr Cash/Bank was already posted
+                         * for the full incoming receipt.
+                         *
+                         * Cr 1110 Internal Business Receivable
+                         * reduces what the member owes.
+                         */
+
+                        await creditGl(
+                            gl["1110"],
+                            paidNow,
+
+                            `Internal Business repayment ${installment.business_no}`
+                        );
+
+
+                        allocations.internalBusiness =
+                            Number(
+                                (
+                                    allocations.internalBusiness +
+                                    paidNow
+                                ).toFixed(2)
+                            );
+
+
+                        /*
+                         * Accumulate how much was paid
+                         * toward this business transaction.
+                         */
+
+                        const previous =
+                            businessTotals.get(
+                                installment.business_id
+                            ) || 0;
+
+
+                        businessTotals.set(
+
+                            installment.business_id,
+
+                            Number(
+                                (
+                                    previous +
+                                    paidNow
+                                ).toFixed(2)
+                            )
+                        );
+                    }
+
+                    /*
+                    |--------------------------------------------------------------------------
+                    | UPDATE BUSINESS TOTALS / CLOSE FULLY PAID BUSINESS
+                    |--------------------------------------------------------------------------
+                    */
+
+                    for (
+                        const [
+                            businessId,
+                            paidNow
+                        ] of businessTotals
+                    ) {
+
+                        await connection.query(
+                            `
+                            UPDATE business_transactions
+
+                            SET
+                                total_paid =
+                                    total_paid + ?
+
+                            WHERE business_id = ?
+                            `,
+                            [
+                                paidNow,
+                                businessId
+                            ]
+                        );
+
+
+                        const [balanceRows] =
+                            await connection.query(
+                                `
+                                SELECT
+                                    COALESCE(
+                                        SUM(
+                                            amount_due -
+                                            amount_paid
+                                        ),
+                                        0
+                                    ) AS outstanding
+
+                                FROM business_installments
+
+                                WHERE business_id = ?
+                                `,
+                                [businessId]
+                            );
+
+
+                        const outstanding =
+                            Number(
+                                balanceRows[0]
+                                    ?.outstanding || 0
+                            );
+
+
+                        if (
+                            outstanding <= 0.009
+                        ) {
+
+                            await connection.query(
+                                `
+                                UPDATE business_transactions
+
+                                SET status =
+                                    'fully_paid'
+
+                                WHERE business_id = ?
+                                `,
+                                [businessId]
+                            );
+                        }
+                    }
+
+
+                } catch (error) {
+
+                    /*
+                     * During development, allow member
+                     * payments to continue if the business
+                     * module tables have not yet been created.
+                     */
+
+                    if (
+                        error.code !==
+                        "ER_NO_SUCH_TABLE"
+                    ) {
+                        throw error;
+                    }
+                }
+            }
+            /*
+            |--------------------------------------------------------------------------
+            | VOLUNTARY EXTRA LOAN REPAYMENT
+            |--------------------------------------------------------------------------
+            |
+            | Member may pay more than the compulsory installment.
+            |
+            | instructions.loanPayment means:
+            | "Total amount from THIS receipt I want applied to loans."
+            |
+            | Any compulsory loan payment already made earlier in the
+            | waterfall is deducted from this requested total.
+            |
+            */
+
+            const requestedLoanPayment =
+                Math.max(
+                    0,
+                    Number(
+                        instructions.loanPayment
+                    ) || 0
+                );
+
+            const compulsoryLoanAlreadyPaid =
+                Number(
+                    (
+                        allocations.normalLoan +
+                        allocations.compassionLoan
+                    ).toFixed(2)
+                );
+
+            const extraLoanRequested =
+                Math.max(
+                    0,
+                    Number(
+                        (
+                            requestedLoanPayment -
+                            compulsoryLoanAlreadyPaid
+                        ).toFixed(2)
+                    )
+                );
+
+            if (
+                extraLoanRequested > 0 &&
+                remainingKobo > 0
+            ) {
+
+                let extraLoanRemaining =
+                    Math.min(
+                        extraLoanRequested,
+                        toNaira(
+                            remainingKobo
+                        )
+                    );
+
+                const [futureLoanInstallments] =
+                    await connection.query(
+                        `
+                        SELECT
+                            fi.installment_id,
+                            fi.financing_id,
+                            fi.installment_no,
+                            fi.due_date,
+                            fi.total_due,
+                            fi.amount_paid,
+
+                            (
+                                fi.total_due -
+                                fi.amount_paid
+                            ) AS outstanding,
+
+                            fp.product_code,
+                            fa.financing_no
+
+                        FROM financing_installments fi
+
+                        JOIN financing_accounts fa
+                            ON fa.financing_id =
+                               fi.financing_id
+
+                        JOIN financing_products fp
+                            ON fp.product_id =
+                               fa.product_id
+
+                        WHERE fa.member_id = ?
+
+                          AND fa.status = 'active'
+
+                          AND fi.status IN (
+                              'pending',
+                              'partially_paid',
+                              'overdue'
+                          )
+
+                          AND fp.product_code IN (
+                              'QH-001',
+                              'CL-001'
+                          )
+
+                        ORDER BY
+                            fi.due_date ASC,
+                            fi.installment_no ASC
+
+                        FOR UPDATE
+                        `,
+                        [memberId]
+                    );
+
+
+                const prepaidFinancingIds =
+                    new Set();
+
+
+                for (
+                    const installment of
+                    futureLoanInstallments
+                ) {
+
+                    if (
+                        extraLoanRemaining <= 0 ||
+                        remainingKobo <= 0
+                    ) {
+                        break;
+                    }
+
+
+                    const outstanding =
+                        Number(
+                            installment.outstanding
+                        );
+
+
+                    if (
+                        outstanding <= 0
+                    ) {
+                        continue;
+                    }
+
+
+                    const amountWanted =
+                        Math.min(
+                            outstanding,
+                            extraLoanRemaining
+                        );
+
+
+                    const paidNow =
+                        allocateAvailable(
+                            amountWanted
+                        );
+
+
+                    if (
+                        paidNow <= 0
+                    ) {
+                        continue;
+                    }
+
+
+                    const newPaid =
+                        Number(
+                            (
+                                Number(
+                                    installment.amount_paid
+                                ) +
+                                paidNow
+                            ).toFixed(2)
+                        );
+
+
+                    const fullyPaid =
+                        newPaid >=
+                        Number(
+                            installment.total_due
+                        );
+
+
+                    const newStatus =
+                        fullyPaid
+                            ? "paid"
+                            : "partially_paid";
+
+
+                    const allocationId =
+                        await addReceiptAllocation({
+
+                            allocationType:
+                                "financing_repayment",
+
+                            amount:
+                                paidNow,
+
+                            financingId:
+                                installment.financing_id
+                        });
+
+
+                    await connection.query(
+                        `
+                        INSERT INTO installment_payments
+                        (
+                            installment_id,
+                            receipt_allocation_id,
+                            amount,
+                            payment_date
+                        )
+                        VALUES
+                        (?, ?, ?, ?)
+                        `,
+                        [
+                            installment.installment_id,
+                            allocationId,
+                            paidNow,
+                            paymentDate
+                        ]
+                    );
+
+
+                    await connection.query(
+                        `
+                        UPDATE financing_installments
+
+                        SET
+                            amount_paid = ?,
+                            status = ?,
+
+                            paid_date =
+                                CASE
+                                    WHEN ? = 'paid'
+                                    THEN ?
+                                    ELSE NULL
+                                END
+
+                        WHERE installment_id = ?
+                        `,
+                        [
+                            newPaid,
+                            newStatus,
+                            newStatus,
+                            paymentDate,
+                            installment.installment_id
+                        ]
+                    );
+
+
+                    await creditGl(
+                        gl["1100"],
+                        paidNow,
+
+                        `Voluntary loan prepayment ${installment.financing_no}`
+                    );
+
+
+                    if (
+                        installment.product_code ===
+                        "CL-001"
+                    ) {
+
+                        allocations.compassionLoan =
+                            Number(
+                                (
+                                    allocations.compassionLoan +
+                                    paidNow
+                                ).toFixed(2)
+                            );
+
+                    } else {
+
+                        allocations.normalLoan =
+                            Number(
+                                (
+                                    allocations.normalLoan +
+                                    paidNow
+                                ).toFixed(2)
+                            );
+                    }
+
+
+                    extraLoanRemaining =
+                        Number(
+                            (
+                                extraLoanRemaining -
+                                paidNow
+                            ).toFixed(2)
+                        );
+
+
+                    prepaidFinancingIds.add(
+                        installment.financing_id
+                    );
+                }
+
+
+                /*
+                 * Close any loan completely paid through prepayment.
+                 */
+
+                for (
+                    const financingId of
+                    prepaidFinancingIds
+                ) {
+
+                    const [balanceRows] =
+                        await connection.query(
+                            `
+                            SELECT
+                                COALESCE(
+                                    SUM(
+                                        total_due -
+                                        amount_paid
+                                    ),
+                                    0
+                                ) AS outstanding
+
+                            FROM financing_installments
+
+                            WHERE financing_id = ?
+                            `,
+                            [financingId]
+                        );
+
+
+                    const outstanding =
+                        Number(
+                            balanceRows[0]
+                                ?.outstanding || 0
+                        );
+
+
+                    if (
+                        outstanding <= 0.009
+                    ) {
+
+                        await connection.query(
+                            `
+                            UPDATE financing_accounts
+                            SET status = 'fully_paid'
+                            WHERE financing_id = ?
+                            `,
+                            [financingId]
+                        );
+                    }
+                }
+            }
+                        /*
+            |--------------------------------------------------------------------------
+            | VOLUNTARY EXTRA INTERNAL BUSINESS REPAYMENT
+            |--------------------------------------------------------------------------
+            |
+            | instructions.businessPayment represents the TOTAL amount
+            | the member wants applied to Internal Business from this receipt.
+            |
+            | Any compulsory Internal Business repayment already made earlier
+            | in the waterfall is deducted from this requested total.
+            |
+            */
+
+            const requestedBusinessPayment =
+                Math.max(
+                    0,
+                    Number(
+                        instructions.businessPayment
+                    ) || 0
+                );
+
+            const compulsoryBusinessAlreadyPaid =
+                Number(
+                    allocations.internalBusiness
+                );
+
+            const extraBusinessRequested =
+                Math.max(
+                    0,
+                    Number(
+                        (
+                            requestedBusinessPayment -
+                            compulsoryBusinessAlreadyPaid
+                        ).toFixed(2)
+                    )
+                );
+
+            if (
+                extraBusinessRequested > 0 &&
+                remainingKobo > 0 &&
+                gl["1110"]
+            ) {
+
+                let extraBusinessRemaining =
+                    Math.min(
+                        extraBusinessRequested,
+                        toNaira(
+                            remainingKobo
+                        )
+                    );
+
+                const [futureBusinessInstallments] =
+                    await connection.query(
+                        `
+                        SELECT
+                            bi.business_installment_id,
+                            bi.business_id,
+                            bi.installment_no,
+                            bi.due_date,
+                            bi.amount_due,
+                            bi.amount_paid,
+
+                            (
+                                bi.amount_due -
+                                bi.amount_paid
+                            ) AS outstanding,
+
+                            bt.business_no
+
+                        FROM business_installments bi
+
+                        JOIN business_transactions bt
+                            ON bt.business_id =
+                               bi.business_id
+
+                        WHERE bt.member_id = ?
+
+                          AND bt.business_type =
+                              'internal'
+
+                          AND bt.status =
+                              'active'
+
+                          AND bi.status IN (
+                              'pending',
+                              'partially_paid',
+                              'overdue'
+                          )
+
+                        ORDER BY
+                            bi.due_date ASC,
+                            bi.installment_no ASC
+
+                        FOR UPDATE
+                        `,
+                        [memberId]
+                    );
+
+                const prepaidBusinessIds =
+                    new Set();
+
+                for (
+                    const installment of
+                    futureBusinessInstallments
+                ) {
+
+                    if (
+                        extraBusinessRemaining <= 0 ||
+                        remainingKobo <= 0
+                    ) {
+                        break;
+                    }
+
+                    const outstanding =
+                        Number(
+                            installment.outstanding
+                        );
+
+                    if (
+                        outstanding <= 0
+                    ) {
+                        continue;
+                    }
+
+                    const amountWanted =
+                        Math.min(
+                            outstanding,
+                            extraBusinessRemaining
+                        );
+
+                    const paidNow =
+                        allocateAvailable(
+                            amountWanted
+                        );
+
+                    if (
+                        paidNow <= 0
+                    ) {
+                        continue;
+                    }
+
+                    const newPaid =
+                        Number(
+                            (
+                                Number(
+                                    installment.amount_paid
+                                ) +
+                                paidNow
+                            ).toFixed(2)
+                        );
+
+                    const fullyPaid =
+                        newPaid >=
+                        Number(
+                            installment.amount_due
+                        );
+
+                    const newStatus =
+                        fullyPaid
+                            ? "paid"
+                            : "partially_paid";
+
+                    await connection.query(
+                        `
+                        UPDATE business_installments
+
+                        SET
+                            amount_paid = ?,
+                            status = ?,
+
+                            paid_date =
+                                CASE
+                                    WHEN ? = 'paid'
+                                    THEN ?
+                                    ELSE NULL
+                                END
+
+                        WHERE business_installment_id = ?
+                        `,
+                        [
+                            newPaid,
+                            newStatus,
+                            newStatus,
+                            paymentDate,
+                            installment.business_installment_id
+                        ]
+                    );
+
+                    const allocationId =
+                        await addReceiptAllocation({
+                            allocationType:
+                                "internal_business_repayment",
+
+                            amount:
+                                paidNow,
+
+                            businessId:
+                                installment.business_id
+    });
+                        await connection.query(
+                            `
+                            INSERT INTO business_installment_payments
+                            (
+                                business_installment_id,
+                                receipt_allocation_id,
+                                amount,
+                                payment_date
+                            )
+                            VALUES
+                            (
+                                ?, ?, ?, ?
+                            )
+                            `,
+                        [
+                            installment.business_installment_id,
+                            allocationId,
+                            paidNow,
+                            paymentDate
+                        ]
+);
+
+                    await creditGl(
+                        gl["1110"],
+                        paidNow,
+                        `Voluntary Internal Business prepayment ${installment.business_no}`
+                    );
+
+                    allocations.internalBusiness =
+                        Number(
+                            (
+                                allocations.internalBusiness +
+                                paidNow
+                            ).toFixed(2)
+                        );
+
+                    extraBusinessRemaining =
+                        Number(
+                            (
+                                extraBusinessRemaining -
+                                paidNow
+                            ).toFixed(2)
+                        );
+
+                    prepaidBusinessIds.add(
+                        installment.business_id
+                    );
+                }
+
+                for (
+                    const businessId of
+                    prepaidBusinessIds
+                ) {
+
+                    const [balanceRows] =
+                        await connection.query(
+                            `
+                            SELECT
+                                COALESCE(
+                                    SUM(
+                                        amount_due -
+                                        amount_paid
+                                    ),
+                                    0
+                                ) AS outstanding
+
+                            FROM business_installments
+
+                            WHERE business_id = ?
+                            `,
+                            [businessId]
+                        );
+
+                    const outstanding =
+                        Number(
+                            balanceRows[0]
+                                ?.outstanding || 0
+                        );
+
+                    if (
+                        outstanding <= 0.009
+                    ) {
+
+                        await connection.query(
+                            `
+                            UPDATE business_transactions
+
+                            SET status =
+                                'fully_paid'
+
+                            WHERE business_id = ?
+                            `,
+                            [businessId]
+                        );
+                    }
+                }
+            }
+            /*
+            |--------------------------------------------------------------------------
+            | PRIORITY 7: MEMBER-DIRECTED TARGET SAVINGS
+            |--------------------------------------------------------------------------
+            |
+            | Member instruction is respected only after:
+            |
+            | - levies
+            | - onboarding obligations
+            | - required Share Capital
+            | - due loan repayments
+            | - due internal business repayments
+            |
+            */
+
+            const requestedTargetSavings =
+                Math.max(
+                    0,
+                    Number(
+                        instructions.targetSavings
+                    ) || 0
+                );
+
+
+            if (
+                remainingKobo > 0 &&
+                requestedTargetSavings > 0
+            ) {
+
+                const targetSavingsPaid =
+                    allocateAvailable(
+                        requestedTargetSavings
+                    );
+
+
+                allocations.targetSavings =
+                    targetSavingsPaid;
+
+
+                await postMemberAccount(
+
+                    "TGT_SAV",
+
+                    "target_savings",
+
+                    targetSavingsPaid,
+
+                    gl["2020"],
+
+                    "Target Savings Contribution"
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | PRIORITY 8: RESIDUAL -> ORDINARY SAVINGS
+            |--------------------------------------------------------------------------
+            |
+            | Ordinary Savings is the balancing destination.
+            |
+            | Whatever remains after all mandatory obligations
+            | and member-directed Target Savings is credited here.
+            |
+            */
+
+            if (
+                remainingKobo > 0
+            ) {
+
+                const ordinarySavingsPaid =
+                    toNaira(
+                        remainingKobo
+                    );
+
+
+                remainingKobo = 0;
+
+
+                allocations.ordinarySavings =
+                    ordinarySavingsPaid;
+
+
+                await postMemberAccount(
+
+                    "ORD_SAV",
+
+                    "savings",
+
+                    ordinarySavingsPaid,
+
+                    gl["2010"],
+
+                    "Ordinary Savings Contribution"
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | ALLOCATION SAFETY CHECK
+            |--------------------------------------------------------------------------
+            |
+            | Every naira received must be accounted for.
+            |
+            */
+
+            const allocatedTotal =
+                Number(
+                    Object.values(
+                        allocations
+                    )
+                        .reduce(
+                            (
+                                sum,
+                                value
+                            ) =>
+                                sum +
+                                Number(
+                                    value || 0
+                                ),
+                            0
+                        )
+                        .toFixed(2)
+                );
+
+
+            if (
+                Math.abs(
+                    allocatedTotal -
+                    receivedAmount
+                ) > 0.009
+            ) {
+
+                throw new Error(
+                    `Allocation mismatch. Received NGN ${receivedAmount.toFixed(
+                        2
+                    )}, allocated NGN ${allocatedTotal.toFixed(
+                        2
+                    )}.`
+                );
+            }            /*
+            |--------------------------------------------------------------------------
+            | 9. POST BALANCED JOURNAL
+            |--------------------------------------------------------------------------
+            */
+
+            await connection.query(
+                `CALL sp_post_journal(?, ?)`,
+                [
+                    journalId,
+                    req.user.userId
+                ]
+            );
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 10. MARK RECEIPT AS POSTED
+            |--------------------------------------------------------------------------
+            */
+
+            await connection.query(
+                `
+                UPDATE receipts
+                SET status = 'posted'
+                WHERE receipt_id = ?
+                `,
+                [receiptId]
+            );
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 11. COMMIT EVERYTHING
+            |--------------------------------------------------------------------------
+            */
+
+            await connection.commit();
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 12. RETURN SUCCESS RESPONSE
+            |--------------------------------------------------------------------------
+            */
+
+            return res.status(201).json({
+                success: true,
+
+                message:
+                    "Member payment posted and automatically allocated successfully.",
+
+                receipt: {
+                    receiptId,
+
+                    receiptNo,
+
+                    memberId,
+
+                    membershipNo:
+                        member.membership_no,
+
+                    memberName:
+                        `${member.first_name} ${member.last_name}`,
+
+                    paymentMethod:
+                        paymentMethod.name,
+
+                    totalAmount:
+                        receivedAmount,
+
+                    cooperativePeriod: {
+                        periodId:
+                        cooperativePeriod.period_id,
+
+                    name:
+                        cooperativePeriod.period_name,
+
+                    startDate:
+                        cooperativePeriod.start_date,
+
+                    endDate:
+                        cooperativePeriod.end_date
+},
+
+                    memberInstructions: {
+                        loanPayment:
+                            Number(
+                                instructions.loanPayment
+                            ) || 0,
+
+                        businessPayment:
+                            Number(
+                                instructions.businessPayment
+                            ) || 0,
+
+                        targetSavings:
+                            Number(
+                                instructions.targetSavings
+                            ) || 0,
+
+                        ordinarySavingsRequested:
+                            Number(
+                                instructions.ordinarySavings
+                            ) || 0
+                    },
+
+                    allocations,
+
+                    journalId,
+
+                    status:
+                        "posted"
+                }
+            });
+
+        } catch (error) {
+
+            /*
+            |--------------------------------------------------------------------------
+            | ROLLBACK ON ANY FAILURE
+            |--------------------------------------------------------------------------
+            */
+
+            await connection.rollback();
+
+            console.error(
+                "Member payment error:",
+                error
+            );
+
+            return res.status(500).json({
+                success: false,
+
+                message:
+                    error.message ||
+                    "Unable to process member payment."
+            });
+
+        } finally {
+
+            /*
+            |--------------------------------------------------------------------------
+            | ALWAYS RELEASE MYSQL CONNECTION
+            |--------------------------------------------------------------------------
+            */
+
+            connection.release();
+        }
+    }
+);
+router.post(
+    "/:receiptId/reverse",
+    authenticateToken,
+    requireRole(
+        "Super Administrator",
+        "Manager",
+        "Accountant"
+    ),
+    async (req, res) => {
+
+        const connection =
+            await pool.getConnection();
+
+        try {
+            await connection.beginTransaction();
+
+            const receiptId =
+                Number(req.params.receiptId);
+
+            const {
+                reason
+            } = req.body;
+
+            if (
+                !receiptId ||
+                !reason ||
+                !String(reason).trim()
+            ) {
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Receipt ID and reversal reason are required."
+                });
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 1. LOCK ORIGINAL RECEIPT
+            |--------------------------------------------------------------------------
+            */
+
+            const [receiptRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        receipt_id,
+                        receipt_no,
+                        member_id,
+                        receipt_date,
+                        amount,
+                        status,
+                        journal_id,
+                        reversal_journal_id
+
+                    FROM receipts
+
+                    WHERE receipt_id = ?
+
+                    FOR UPDATE
+                    `,
+                    [receiptId]
+                );
+
+
+            if (
+                receiptRows.length === 0
+            ) {
+                await connection.rollback();
+
+                return res.status(404).json({
+                    success: false,
+                    message:
+                        "Receipt not found."
+                });
+            }
+
+
+            const receipt =
+                receiptRows[0];
+
+
+            if (
+                receipt.status ===
+                "reversed"
+            ) {
+                await connection.rollback();
+
+                return res.status(409).json({
+                    success: false,
+                    message:
+                        "This receipt has already been reversed."
+                });
+            }
+
+
+            if (
+                receipt.status !==
+                "posted"
+            ) {
+                await connection.rollback();
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        `Only posted receipts can be reversed. Current status is ${receipt.status}.`
+                });
+            }
+
+
+            if (
+                !receipt.journal_id
+            ) {
+                throw new Error(
+                    "Original receipt has no journal linked to it."
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 2. LOAD ORIGINAL JOURNAL
+            |--------------------------------------------------------------------------
+            */
+
+            const [journalRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        journal_id,
+                        entry_date,
+                        reference_no,
+                        description,
+                        status
+
+                    FROM journal_entries
+
+                    WHERE journal_id = ?
+
+                    FOR UPDATE
+                    `,
+                    [receipt.journal_id]
+                );
+
+
+            if (
+                journalRows.length === 0
+            ) {
+                throw new Error(
+                    "Original journal was not found."
+                );
+            }
+
+
+            const originalJournal =
+                journalRows[0];
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 3. CREATE REVERSAL JOURNAL HEADER
+            |--------------------------------------------------------------------------
+            */
+
+            const reversalReference =
+                `REV-${receipt.receipt_no}-${Date.now()}`;
+
+
+            const [reversalJournalResult] =
+                await connection.query(
+                    `
+                    INSERT INTO journal_entries
+                    (
+                        entry_date,
+                        reference_no,
+                        source_type,
+                        source_id,
+                        description,
+                        status,
+                        created_by,
+                        reversal_of_journal_id
+                    )
+                    VALUES
+                    (
+                        CURDATE(),
+                        ?,
+                        'receipt_reversal',
+                        ?,
+                        ?,
+                        'draft',
+                        ?,
+                        ?
+                    )
+                    `,
+                    [
+                        reversalReference,
+                        receipt.receipt_id,
+                        `Reversal of receipt ${receipt.receipt_no}: ${String(reason).trim()}`,
+                        req.user.userId,
+                        receipt.journal_id
+                    ]
+                );
+
+
+            const reversalJournalId =
+                reversalJournalResult.insertId;
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 4. REVERSE ORIGINAL JOURNAL LINES
+            |--------------------------------------------------------------------------
+            */
+
+            const [originalLines] =
+                await connection.query(
+                    `
+                    SELECT
+                        account_id,
+                        member_id,
+                        description,
+                        debit,
+                        credit
+
+                    FROM journal_line_items
+
+                    WHERE journal_id = ?
+
+                    ORDER BY line_id
+                    `,
+                    [receipt.journal_id]
+                );
+
+
+            if (
+                originalLines.length === 0
+            ) {
+                throw new Error(
+                    "Original journal has no journal lines."
+                );
+            }
+
+
+            for (
+                const line of
+                originalLines
+            ) {
+
+                await connection.query(
+                    `
+                    INSERT INTO journal_line_items
+                    (
+                        journal_id,
+                        account_id,
+                        member_id,
+                        description,
+                        debit,
+                        credit
+                    )
+                    VALUES
+                    (
+                        ?, ?, ?, ?,
+                        ?, ?
+                    )
+                    `,
+                    [
+                        reversalJournalId,
+                        line.account_id,
+                        line.member_id,
+
+                        `Reversal: ${line.description || receipt.receipt_no}`,
+
+                        Number(
+                            line.credit || 0
+                        ),
+
+                        Number(
+                            line.debit || 0
+                        )
+                    ]
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 5. LOAD RECEIPT ALLOCATIONS
+            |--------------------------------------------------------------------------
+            */
+
+            const [allocationRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        allocation_id,
+                        allocation_type,
+                        member_account_id,
+                        financing_id,
+                        levy_id,
+                        business_id,
+                        onboarding_charge_id,
+                        amount
+
+                    FROM receipt_allocations
+
+                    WHERE receipt_id = ?
+
+                    ORDER BY allocation_id DESC
+
+                    FOR UPDATE
+                    `,
+                    [receiptId]
+                );
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 6. REVERSE MEMBER SAVINGS / SHARE LEDGER
+            |--------------------------------------------------------------------------
+            */
+
+            for (
+                const allocation of
+                allocationRows
+            ) {
+
+                if (
+                    [
+                        "savings",
+                        "target_savings",
+                        "shares"
+                    ].includes(
+                        allocation.allocation_type
+                    ) &&
+                    allocation.member_account_id
+                ) {
+
+                    await connection.query(
+                        `
+                        INSERT INTO member_ledger_entries
+                        (
+                            member_account_id,
+                            transaction_date,
+                            value_date,
+                            direction,
+                            amount,
+                            reference_no,
+                            source_type,
+                            source_id,
+                            narration
+                        )
+                        VALUES
+                        (
+                            ?,
+                            NOW(),
+                            CURDATE(),
+                            'debit',
+                            ?,
+                            ?,
+                            'receipt_reversal',
+                            ?,
+                            ?
+                        )
+                        `,
+                        [
+                            allocation.member_account_id,
+                            allocation.amount,
+                            reversalReference,
+                            receiptId,
+
+                            `Reversal of ${receipt.receipt_no}`
+                        ]
+                    );
+                }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 7. REVERSE LOAN INSTALLMENT PAYMENTS
+            |--------------------------------------------------------------------------
+            */
+
+            const [loanPaymentRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        ip.installment_payment_id,
+                        ip.installment_id,
+                        ip.amount,
+                        ra.financing_id
+
+                    FROM installment_payments ip
+
+                    JOIN receipt_allocations ra
+                        ON ra.allocation_id =
+                           ip.receipt_allocation_id
+
+                    WHERE ra.receipt_id = ?
+
+                    ORDER BY
+                        ip.installment_payment_id DESC
+
+                    FOR UPDATE
+                    `,
+                    [receiptId]
+                );
+
+
+            const affectedFinancingIds =
+                new Set();
+
+
+            for (
+                const payment of
+                loanPaymentRows
+            ) {
+
+                const [installmentRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            installment_id,
+                            financing_id,
+                            total_due,
+                            amount_paid
+
+                        FROM financing_installments
+
+                        WHERE installment_id = ?
+
+                        FOR UPDATE
+                        `,
+                        [payment.installment_id]
+                    );
+
+
+                if (
+                    installmentRows.length === 0
+                ) {
+                    throw new Error(
+                        `Loan installment ${payment.installment_id} was not found.`
+                    );
+                }
+
+
+                const installment =
+                    installmentRows[0];
+
+
+                const newAmountPaid =
+                    Math.max(
+                        0,
+                        Number(
+                            (
+                                Number(
+                                    installment.amount_paid
+                                ) -
+                                Number(
+                                    payment.amount
+                                )
+                            ).toFixed(2)
+                        )
+                    );
+
+
+                let newStatus;
+
+                if (
+                    newAmountPaid <= 0.009
+                ) {
+                    newStatus =
+                        "pending";
+
+                } else if (
+                    newAmountPaid >=
+                    Number(
+                        installment.total_due
+                    )
+                ) {
+                    newStatus =
+                        "paid";
+
+                } else {
+                    newStatus =
+                        "partially_paid";
+                }
+
+
+                await connection.query(
+                    `
+                    UPDATE financing_installments
+
+                    SET
+                        amount_paid = ?,
+                        status = ?,
+
+                        paid_date =
+                            CASE
+                                WHEN ? = 'paid'
+                                THEN paid_date
+                                ELSE NULL
+                            END
+
+                    WHERE installment_id = ?
+                    `,
+                    [
+                        newAmountPaid,
+                        newStatus,
+                        newStatus,
+                        payment.installment_id
+                    ]
+                );
+
+
+                affectedFinancingIds.add(
+                    installment.financing_id
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 8. REOPEN AFFECTED LOAN ACCOUNTS IF NECESSARY
+            |--------------------------------------------------------------------------
+            */
+
+            for (
+                const financingId of
+                affectedFinancingIds
+            ) {
+
+                const [balanceRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            COALESCE(
+                                SUM(
+                                    total_due -
+                                    amount_paid
+                                ),
+                                0
+                            ) AS outstanding
+
+                        FROM financing_installments
+
+                        WHERE financing_id = ?
+                        `,
+                        [financingId]
+                    );
+
+
+                const outstanding =
+                    Number(
+                        balanceRows[0]
+                            ?.outstanding || 0
+                    );
+
+
+                if (
+                    outstanding > 0.009
+                ) {
+
+                    await connection.query(
+                        `
+                        UPDATE financing_accounts
+
+                        SET status = 'active'
+
+                        WHERE financing_id = ?
+                        `,
+                        [financingId]
+                    );
+                }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 9. REVERSE BUSINESS INSTALLMENT PAYMENTS
+            |--------------------------------------------------------------------------
+            */
+
+            const [businessPaymentRows] =
+                await connection.query(
+                    `
+                    SELECT
+                        bip.business_installment_payment_id,
+                        bip.business_installment_id,
+                        bip.amount,
+                        ra.business_id
+
+                    FROM business_installment_payments bip
+
+                    JOIN receipt_allocations ra
+                        ON ra.allocation_id =
+                           bip.receipt_allocation_id
+
+                    WHERE ra.receipt_id = ?
+
+                    ORDER BY
+                        bip.business_installment_payment_id DESC
+
+                    FOR UPDATE
+                    `,
+                    [receiptId]
+                );
+
+
+            const affectedBusinessIds =
+                new Set();
+
+
+            for (
+                const payment of
+                businessPaymentRows
+            ) {
+
+                const [installmentRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            business_installment_id,
+                            business_id,
+                            due_date,
+                            amount_due,
+                            amount_paid
+
+                        FROM business_installments
+
+                        WHERE business_installment_id = ?
+
+                        FOR UPDATE
+                        `,
+                        [
+                            payment
+                                .business_installment_id
+                        ]
+                    );
+
+
+                if (
+                    installmentRows.length === 0
+                ) {
+                    throw new Error(
+                        `Business installment ${payment.business_installment_id} was not found.`
+                    );
+                }
+
+
+                const installment =
+                    installmentRows[0];
+
+
+                const newAmountPaid =
+                    Math.max(
+                        0,
+                        Number(
+                            (
+                                Number(
+                                    installment.amount_paid
+                                ) -
+                                Number(
+                                    payment.amount
+                                )
+                            ).toFixed(2)
+                        )
+                    );
+
+
+                let newStatus;
+
+                if (
+                    newAmountPaid <= 0.009
+                ) {
+                    newStatus =
+                        "pending";
+
+                } else if (
+                    newAmountPaid >=
+                    Number(
+                        installment.amount_due
+                    )
+                ) {
+                    newStatus =
+                        "paid";
+
+                } else {
+                    newStatus =
+                        new Date(installment.due_date) <
+                        new Date()
+                            ? "overdue"
+                            : "partially_paid";
+                }
+
+                if (
+                    newAmountPaid <= 0.009 &&
+                    new Date(installment.due_date) <
+                    new Date()
+                ) {
+                    newStatus = "overdue";
+                }
+
+
+                await connection.query(
+                    `
+                    UPDATE business_installments
+
+                    SET
+                        amount_paid = ?,
+                        status = ?,
+
+                        paid_date =
+                            CASE
+                                WHEN ? = 'paid'
+                                THEN paid_date
+                                ELSE NULL
+                            END
+
+                    WHERE business_installment_id = ?
+                    `,
+                    [
+                        newAmountPaid,
+                        newStatus,
+                        newStatus,
+
+                        payment
+                            .business_installment_id
+                    ]
+                );
+
+
+                affectedBusinessIds.add(
+                    installment.business_id
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 10. RECOMPUTE BUSINESS TOTALS
+            |--------------------------------------------------------------------------
+            */
+
+            for (
+                const businessId of
+                affectedBusinessIds
+            ) {
+
+                const [businessSummaryRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            MAX(bt.business_type) AS business_type,
+
+                            COALESCE(
+                                SUM(amount_paid),
+                                0
+                            ) AS total_paid,
+
+                            COALESCE(
+                                SUM(
+                                    amount_due -
+                                    amount_paid
+                                ),
+                                0
+                            ) AS outstanding
+
+                            ,
+
+                            SUM(
+                                CASE
+                                    WHEN bi.due_date < CURDATE()
+                                     AND bi.amount_paid < bi.amount_due
+                                    THEN 1
+                                    ELSE 0
+                                END
+                            ) AS overdue_count
+
+                        FROM business_installments bi
+
+                        JOIN business_transactions bt
+                            ON bt.business_id = bi.business_id
+
+                        WHERE bi.business_id = ?
+                        `,
+                        [businessId]
+                    );
+
+
+                const totalPaid =
+                    Number(
+                        businessSummaryRows[0]
+                            ?.total_paid || 0
+                    );
+
+                const outstanding =
+                    Number(
+                        businessSummaryRows[0]
+                            ?.outstanding || 0
+                    );
+
+                const isExternal =
+                    businessSummaryRows[0]
+                        ?.business_type ===
+                    "external";
+
+                const overdueCount =
+                    Number(
+                        businessSummaryRows[0]
+                            ?.overdue_count || 0
+                    );
+
+
+                await connection.query(
+                    `
+                    UPDATE business_transactions
+
+                    SET
+                        total_paid = ?,
+                        status = ?
+
+                    WHERE business_id = ?
+                    `,
+                    [
+                        totalPaid,
+
+                        outstanding <= 0.009
+                            ? "fully_paid"
+                            : isExternal &&
+                              overdueCount > 0
+                                ? "defaulted"
+                                : "active",
+
+                        businessId
+                    ]
+                );
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 11. REVERSE DEVELOPMENT LEVY PAYMENTS
+            |--------------------------------------------------------------------------
+            */
+
+            for (
+                const allocation of
+                allocationRows
+            ) {
+
+                if (
+                    allocation.allocation_type ===
+                        "development_levy" &&
+                    allocation.levy_id
+                ) {
+
+                    const [levyRows] =
+                        await connection.query(
+                            `
+                            SELECT
+                                development_levy_due,
+                                development_levy_paid
+
+                            FROM member_monthly_levies
+
+                            WHERE levy_id = ?
+
+                            FOR UPDATE
+                            `,
+                            [allocation.levy_id]
+                        );
+
+
+                    if (
+                        levyRows.length > 0
+                    ) {
+
+                        const levy =
+                            levyRows[0];
+
+
+                        const newPaid =
+                            Math.max(
+                                0,
+                                Number(
+                                    (
+                                        Number(
+                                            levy.development_levy_paid
+                                        ) -
+                                        Number(
+                                            allocation.amount
+                                        )
+                                    ).toFixed(2)
+                                )
+                            );
+
+
+                        let levyStatus;
+
+                        if (
+                            newPaid <= 0.009
+                        ) {
+                            levyStatus =
+                                "unpaid";
+
+                        } else if (
+                            newPaid >=
+                            Number(
+                                levy.development_levy_due
+                            )
+                        ) {
+                            levyStatus =
+                                "paid";
+
+                        } else {
+                            levyStatus =
+                                "partially_paid";
+                        }
+
+
+                        await connection.query(
+                            `
+                            UPDATE member_monthly_levies
+
+                            SET
+                                development_levy_paid = ?,
+                                status = ?,
+
+                                paid_date =
+                                    CASE
+                                        WHEN ? = 'paid'
+                                        THEN paid_date
+                                        ELSE NULL
+                                    END
+
+                            WHERE levy_id = ?
+                            `,
+                            [
+                                newPaid,
+                                levyStatus,
+                                levyStatus,
+                                allocation.levy_id
+                            ]
+                        );
+                    }
+                }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 12. REVERSE FEASIBILITY/FINE LEVY
+            |--------------------------------------------------------------------------
+            */
+
+            const feasibilityAllocation =
+                allocationRows.find(
+                    allocation =>
+                        allocation
+                            .allocation_type ===
+                        "feasibility_levy"
+                );
+
+
+            if (
+                feasibilityAllocation
+            ) {
+
+                const [periodFeeRows] =
+                    await connection.query(
+                        `
+                        SELECT
+                            member_period_fee_id,
+                            feasibility_fee_due,
+                            feasibility_fee_paid
+
+                        FROM member_period_fees
+
+                        WHERE member_id = ?
+
+                          AND first_payment_date =
+                              DATE(?)
+
+                        ORDER BY
+                            member_period_fee_id DESC
+
+                        LIMIT 1
+
+                        FOR UPDATE
+                        `,
+                        [
+                            receipt.member_id,
+                            receipt.receipt_date
+                        ]
+                    );
+
+
+                if (
+                    periodFeeRows.length > 0
+                ) {
+
+                    const periodFee =
+                        periodFeeRows[0];
+
+
+                    const newPaid =
+                        Math.max(
+                            0,
+                            Number(
+                                (
+                                    Number(
+                                        periodFee
+                                            .feasibility_fee_paid
+                                    ) -
+                                    Number(
+                                        feasibilityAllocation
+                                            .amount
+                                    )
+                                ).toFixed(2)
+                            )
+                        );
+
+
+                    await connection.query(
+                        `
+                        UPDATE member_period_fees
+
+                        SET
+                            feasibility_fee_paid = ?,
+
+                            status =
+                                CASE
+                                    WHEN ? <= 0
+                                    THEN 'not_triggered'
+
+                                    WHEN ? <
+                                         feasibility_fee_due
+                                    THEN 'partially_paid'
+
+                                    ELSE 'paid'
+                                END
+
+                        WHERE member_period_fee_id = ?
+                        `,
+                        [
+                            newPaid,
+                            newPaid,
+                            newPaid,
+
+                            periodFee
+                                .member_period_fee_id
+                        ]
+                    );
+                }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 13. REVERSE ONBOARDING CHARGES
+            |--------------------------------------------------------------------------
+            */
+
+            for (
+                const allocation of
+                allocationRows
+            ) {
+
+                if (
+                    allocation
+                        .onboarding_charge_id
+                ) {
+
+                    const [chargeRows] =
+                        await connection.query(
+                            `
+                            SELECT
+                                amount_due,
+                                amount_paid
+
+                            FROM member_onboarding_charges
+
+                            WHERE onboarding_charge_id = ?
+
+                            FOR UPDATE
+                            `,
+                            [
+                                allocation
+                                    .onboarding_charge_id
+                            ]
+                        );
+
+
+                    if (
+                        chargeRows.length > 0
+                    ) {
+
+                        const charge =
+                            chargeRows[0];
+
+
+                        const newPaid =
+                            Math.max(
+                                0,
+                                Number(
+                                    (
+                                        Number(
+                                            charge.amount_paid
+                                        ) -
+                                        Number(
+                                            allocation.amount
+                                        )
+                                    ).toFixed(2)
+                                )
+                            );
+
+
+                        let chargeStatus;
+
+                        if (
+                            newPaid <= 0.009
+                        ) {
+                            chargeStatus =
+                                "unpaid";
+
+                        } else if (
+                            newPaid >=
+                            Number(
+                                charge.amount_due
+                            )
+                        ) {
+                            chargeStatus =
+                                "paid";
+
+                        } else {
+                            chargeStatus =
+                                "partially_paid";
+                        }
+
+
+                        await connection.query(
+                            `
+                            UPDATE member_onboarding_charges
+
+                            SET
+                                amount_paid = ?,
+                                status = ?,
+
+                                paid_date =
+                                    CASE
+                                        WHEN ? = 'paid'
+                                        THEN paid_date
+                                        ELSE NULL
+                                    END
+
+                            WHERE onboarding_charge_id = ?
+                            `,
+                            [
+                                newPaid,
+                                chargeStatus,
+                                chargeStatus,
+
+                                allocation
+                                    .onboarding_charge_id
+                            ]
+                        );
+                    }
+                }
+            }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 14. POST REVERSAL JOURNAL
+            |--------------------------------------------------------------------------
+            */
+
+            await connection.query(
+                `CALL sp_post_journal(?, ?)`,
+                [
+                    reversalJournalId,
+                    req.user.userId
+                ]
+            );
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 15. MARK ORIGINAL JOURNAL REVERSED
+            |--------------------------------------------------------------------------
+            */
+
+            await connection.query(
+                `
+                UPDATE journal_entries
+
+                SET status = 'reversed'
+
+                WHERE journal_id = ?
+                `,
+                [receipt.journal_id]
+            );
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | 16. MARK RECEIPT REVERSED
+            |--------------------------------------------------------------------------
+            */
+
+            await connection.query(
+                `
+                UPDATE receipts
+
+                SET
+                    status = 'reversed',
+                    reversed_at = NOW(),
+                    reversed_by = ?,
+                    reversal_reason = ?,
+                    reversal_journal_id = ?
+
+                WHERE receipt_id = ?
+                `,
+                [
+                    req.user.userId,
+                    String(reason).trim(),
+                    reversalJournalId,
+                    receiptId
+                ]
+            );
+
+
+            await connection.commit();
+
+
+            return res.json({
+                success: true,
+
+                message:
+                    "Receipt reversed successfully.",
+
+                reversal: {
+                    receiptId:
+                        receipt.receipt_id,
+
+                    receiptNo:
+                        receipt.receipt_no,
+
+                    amount:
+                        Number(
+                            receipt.amount
+                        ),
+
+                    originalJournalId:
+                        receipt.journal_id,
+
+                    reversalJournalId,
+
+                    reversalReference,
+
+                    reason:
+                        String(reason).trim(),
+
+                    status:
+                        "reversed"
+                }
+            });
+
+
+        } catch (error) {
+
+            await connection.rollback();
+
+            console.error(
+                "Receipt reversal error:",
+                error
+            );
+
+            return res.status(500).json({
+                success: false,
+
+                message:
+                    error.message ||
+                    "Unable to reverse receipt."
+            });
+
+        } finally {
+
+            connection.release();
+        }
+    }
+);
+/*
+|--------------------------------------------------------------------------
+| COLLECTION PAYMENT OPTIONS
+|--------------------------------------------------------------------------
+|
+| GET /api/collections/payment-options
+|
+| Supplies frontend dropdowns for:
+| - payment methods
+| - cooperative bank accounts
+|
+*/
+
+router.get(
+    "/payment-options",
+    authenticateToken,
+    requireRole(
+        "Super Administrator",
+        "Manager",
+        "Accountant",
+        "Cashier"
+    ),
+    async (req, res) => {
+
+        const connection =
+            await pool.getConnection();
+
+        try {
+
+            const [paymentMethods] =
+                await connection.query(
+                    `
+                    SELECT
+                        payment_method_id,
+                        code,
+                        name
+
+                    FROM payment_methods
+
+                    WHERE is_active = TRUE
+
+                    ORDER BY
+                        payment_method_id
+                    `
+                );
+
+
+            const [bankAccounts] =
+                await connection.query(
+                    `
+                    SELECT
+                        bank_account_id,
+                        bank_name,
+                        account_name,
+                        account_number
+
+                    FROM bank_accounts
+
+                    WHERE is_active = TRUE
+
+                    ORDER BY
+                        bank_name,
+                        account_number
+                    `
+                );
+
+
+            return res.json({
+                success: true,
+
+                paymentOptions: {
+
+                    paymentMethods:
+                        paymentMethods.map(
+                            method => ({
+                                paymentMethodId:
+                                    method.payment_method_id,
+
+                                code:
+                                    method.code,
+
+                                name:
+                                    method.name
+                            })
+                        ),
+
+
+                    bankAccounts:
+                        bankAccounts.map(
+                            bank => ({
+                                bankAccountId:
+                                    bank.bank_account_id,
+
+                                bankName:
+                                    bank.bank_name,
+
+                                accountName:
+                                    bank.account_name,
+
+                                accountNumber:
+                                    bank.account_number
+                            })
+                        )
+                }
+            });
+
+
+        } catch (error) {
+
+            console.error(
+                "Payment options error:",
+                error
+            );
+
+
+            return res.status(500).json({
+                success: false,
+
+                message:
+                    error.message ||
+                    "Unable to load payment options."
+            });
+
+
+        } finally {
+
+            connection.release();
+        }
+    }
+);
+module.exports = router;

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0b5132"/>
+  <circle cx="256" cy="214" r="132" fill="#ffffff" opacity=".12"/>
+  <path d="M157 258c29-40 61-60 97-60 37 0 70 20 101 60l-37 29c-22-27-43-40-64-40-20 0-40 13-60 40l-37-29Z" fill="#fff"/>
+  <path d="M118 307c41 52 86 78 136 78 52 0 99-26 140-78l-38-29c-30 39-64 58-102 58-36 0-69-19-99-58l-37 29Z" fill="#78c79a"/>
+  <circle cx="256" cy="148" r="42" fill="#fff"/>
+  <text x="256" y="454" text-anchor="middle" font-family="Arial, sans-serif" font-size="42" font-weight="700" fill="#fff">AL-AMEEN</text>
+</svg>

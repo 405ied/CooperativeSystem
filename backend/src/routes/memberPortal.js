@@ -1,0 +1,1122 @@
+const express = require("express");
+const bcrypt = require("bcrypt");
+const jwt = require("jsonwebtoken");
+const multer = require("multer");
+const path = require("path");
+const fs = require("fs");
+const crypto = require("crypto");
+
+const pool = require("../db");
+const { authenticateToken, requireRole } = require("../middleware/auth");
+const { authenticateMember } = require("../middleware/memberAuth");
+const { getMemberEligibility } = require("../services/eligibility");
+
+const router = express.Router();
+
+const formatLocalDate = (date) => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+};
+
+const memberStatementRoot = path.resolve(__dirname, "../../storage/private/loan-statements");
+fs.mkdirSync(memberStatementRoot, { recursive: true });
+const memberStatementUpload = multer({
+    storage: multer.diskStorage({
+        destination: memberStatementRoot,
+        filename: (req, file, callback) => callback(
+            null,
+            `${Date.now()}-${crypto.randomBytes(12).toString("hex")}${path.extname(file.originalname).toLowerCase()}`
+        )
+    }),
+    limits: { fileSize: 10 * 1024 * 1024 },
+    fileFilter: (req, file, callback) => {
+        const allowed = ["application/pdf", "image/jpeg", "image/png"];
+        callback(allowed.includes(file.mimetype) ? null : new Error("Only PDF, JPG and PNG statements are accepted."), allowed.includes(file.mimetype));
+    }
+});
+
+const memberPhotoRoot = path.resolve(__dirname, "../../storage/private/member-profile-photos");
+fs.mkdirSync(memberPhotoRoot, { recursive: true });
+const memberPhotoUpload = multer({
+    storage: multer.diskStorage({
+        destination: memberPhotoRoot,
+        filename: (req, file, callback) => callback(null,
+            `${req.member.memberId}-${Date.now()}-${crypto.randomBytes(10).toString("hex")}${path.extname(file.originalname).toLowerCase()}`)
+    }),
+    limits: { fileSize: 3 * 1024 * 1024 },
+    fileFilter: (req, file, callback) => {
+        const allowed = ["image/jpeg", "image/png"];
+        callback(allowed.includes(file.mimetype) ? null : new Error("Only JPG and PNG profile photos are accepted."), allowed.includes(file.mimetype));
+    }
+});
+
+const staffProvisioningRoles = [
+    "Super Administrator",
+    "super_admin",
+    "manager",
+    "Member Officer"
+];
+
+router.get(
+    "/accounts",
+    authenticateToken,
+    requireRole(...staffProvisioningRoles),
+    async (req, res) => {
+        try {
+            const [rows] = await pool.query(`
+                SELECT m.member_id, m.membership_no, m.first_name,
+                       m.middle_name, m.last_name, m.phone, m.status AS member_status,
+                       mpa.member_portal_account_id, mpa.status AS portal_status,
+                       mpa.must_change_password, mpa.last_login_at,
+                       mpa.created_at AS portal_created_at
+                FROM members m
+                LEFT JOIN member_portal_accounts mpa ON mpa.member_id = m.member_id
+                ORDER BY m.membership_no, m.last_name, m.first_name
+            `);
+
+            return res.json({
+                success: true,
+                members: rows.map(row => ({
+                    memberId: row.member_id,
+                    membershipNo: row.membership_no,
+                    fullName: [row.first_name, row.middle_name, row.last_name].filter(Boolean).join(" "),
+                    surname: row.last_name,
+                    phone: row.phone,
+                    memberStatus: row.member_status,
+                    portalAccountId: row.member_portal_account_id,
+                    portalStatus: row.portal_status || "not_activated",
+                    mustChangePassword: row.member_portal_account_id
+                        ? Boolean(row.must_change_password)
+                        : null,
+                    lastLoginAt: row.last_login_at,
+                    activatedAt: row.portal_created_at
+                }))
+            });
+        } catch (error) {
+            console.error("Member portal account list error:", error);
+            return res.status(500).json({ success: false, message: "Unable to load portal access status." });
+        }
+    }
+);
+
+router.post("/login", async (req, res) => {
+    try {
+        const username = String(req.body.username || "").trim();
+        const password = String(req.body.password || "");
+
+        if (!username || !password) {
+            return res.status(400).json({
+                success: false,
+                message: "Membership number and password are required."
+            });
+        }
+
+        const [rows] = await pool.query(
+            `
+            SELECT mpa.member_portal_account_id, mpa.member_id,
+                   mpa.password_hash, mpa.must_change_password, mpa.status, mpa.failed_login_attempts,
+                   mpa.locked_until, m.membership_no, m.first_name,
+                   m.middle_name, m.last_name, m.status AS member_status
+            FROM member_portal_accounts mpa
+            JOIN members m ON m.member_id = mpa.member_id
+            WHERE mpa.username = ? OR m.membership_no = ?
+            LIMIT 1
+            `,
+            [username, username]
+        );
+
+        const account = rows[0];
+        const invalidMessage = "Invalid membership number or password.";
+
+        if (!account) {
+            return res.status(401).json({ success: false, message: invalidMessage });
+        }
+
+        if (account.status === "disabled" || account.member_status !== "active") {
+            return res.status(403).json({
+                success: false,
+                message: "This member portal account is not active."
+            });
+        }
+
+        if (account.locked_until && new Date(account.locked_until) > new Date()) {
+            return res.status(423).json({
+                success: false,
+                message: "Account temporarily locked. Please try again later."
+            });
+        }
+
+        const passwordCandidate = account.must_change_password
+            ? password.trim().toLowerCase()
+            : password;
+        const validPassword = await bcrypt.compare(passwordCandidate, account.password_hash);
+
+        if (!validPassword) {
+            const attempts = Number(account.failed_login_attempts || 0) + 1;
+            await pool.query(
+                `
+                UPDATE member_portal_accounts
+                SET failed_login_attempts = ?,
+                    locked_until = CASE WHEN ? >= 5 THEN DATE_ADD(NOW(), INTERVAL 15 MINUTE) ELSE NULL END,
+                    status = CASE WHEN ? >= 5 THEN 'locked' ELSE status END
+                WHERE member_portal_account_id = ?
+                `,
+                [attempts, attempts, attempts, account.member_portal_account_id]
+            );
+            return res.status(401).json({ success: false, message: invalidMessage });
+        }
+
+        await pool.query(
+            `
+            UPDATE member_portal_accounts
+            SET failed_login_attempts = 0, locked_until = NULL,
+                status = 'active', last_login_at = NOW()
+            WHERE member_portal_account_id = ?
+            `,
+            [account.member_portal_account_id]
+        );
+
+        const fullName = [account.first_name, account.middle_name, account.last_name]
+            .filter(Boolean).join(" ");
+        const token = jwt.sign(
+            {
+                tokenType: "member",
+                portalAccountId: account.member_portal_account_id,
+                memberId: account.member_id,
+                membershipNo: account.membership_no,
+                mustChangePassword: Boolean(account.must_change_password)
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: process.env.JWT_EXPIRES_IN || "8h" }
+        );
+
+        return res.json({
+            success: true,
+            token,
+            member: {
+                memberId: account.member_id,
+                membershipNo: account.membership_no,
+                fullName,
+                mustChangePassword: Boolean(account.must_change_password)
+            }
+        });
+    } catch (error) {
+        console.error("Member login error:", error);
+        return res.status(500).json({ success: false, message: "Unable to sign in." });
+    }
+});
+
+router.post(
+    "/accounts",
+    authenticateToken,
+    requireRole(...staffProvisioningRoles),
+    async (req, res) => {
+        try {
+            const memberId = Number(req.body.memberId);
+
+            if (!Number.isInteger(memberId) || memberId <= 0) {
+                return res.status(400).json({ success: false, message: "A valid member is required." });
+            }
+            const [members] = await pool.query(
+                "SELECT member_id, membership_no, last_name, status FROM members WHERE member_id = ? LIMIT 1",
+                [memberId]
+            );
+            if (!members.length || members[0].status !== "active") {
+                return res.status(404).json({ success: false, message: "Active member not found." });
+            }
+
+            const initialPassword = String(members[0].last_name || "").trim();
+            if (!initialPassword) {
+                return res.status(400).json({ success: false, message: "The member surname is required before portal access can be created." });
+            }
+            const passwordHash = await bcrypt.hash(initialPassword.toLowerCase(), 12);
+            await pool.query(
+                `
+                INSERT INTO member_portal_accounts
+                    (member_id, username, password_hash, must_change_password, status)
+                VALUES (?, ?, ?, 1, 'active')
+                `,
+                [memberId, members[0].membership_no, passwordHash]
+            );
+
+            return res.status(201).json({
+                success: true,
+                account: {
+                    memberId,
+                    username: members[0].membership_no,
+                    initialPassword,
+                    mustChangePassword: true
+                }
+            });
+        } catch (error) {
+            if (error.code === "ER_DUP_ENTRY") {
+                return res.status(409).json({ success: false, message: "This member already has a portal account." });
+            }
+            console.error("Member portal provisioning error:", error);
+            return res.status(500).json({ success: false, message: "Unable to create member portal account." });
+        }
+    }
+);
+
+router.post("/change-password", authenticateMember, async (req, res) => {
+    try {
+        const currentPassword = String(req.body.currentPassword || "");
+        const newPassword = String(req.body.newPassword || "");
+        if (!currentPassword || newPassword.length < 8) {
+            return res.status(400).json({
+                success: false,
+                message: "Current password and a new password of at least 8 characters are required."
+            });
+        }
+
+        const [rows] = await pool.query(
+            `
+            SELECT mpa.password_hash, mpa.must_change_password,
+                   m.membership_no, m.last_name
+            FROM member_portal_accounts mpa
+            JOIN members m ON m.member_id = mpa.member_id
+            WHERE mpa.member_portal_account_id = ?
+            LIMIT 1
+            `,
+            [req.member.portalAccountId]
+        );
+        const account = rows[0];
+        const currentCandidate = account.must_change_password
+            ? currentPassword.trim().toLowerCase()
+            : currentPassword;
+        if (!await bcrypt.compare(currentCandidate, account.password_hash)) {
+            return res.status(401).json({ success: false, message: "Current password is incorrect." });
+        }
+
+        const forbiddenValues = [
+            String(account.last_name || "").trim().toLowerCase(),
+            String(account.membership_no || "").trim().toLowerCase()
+        ];
+        if (forbiddenValues.includes(newPassword.trim().toLowerCase())) {
+            return res.status(400).json({
+                success: false,
+                message: "Your new password cannot be your surname or membership number."
+            });
+        }
+
+        const passwordHash = await bcrypt.hash(newPassword, 12);
+        await pool.query(
+            `
+            UPDATE member_portal_accounts
+            SET password_hash = ?, must_change_password = 0,
+                password_changed_at = NOW(), failed_login_attempts = 0,
+                locked_until = NULL, status = 'active'
+            WHERE member_portal_account_id = ?
+            `,
+            [passwordHash, req.member.portalAccountId]
+        );
+        return res.json({ success: true, message: "Password changed successfully." });
+    } catch (error) {
+        console.error("Member password change error:", error);
+        return res.status(500).json({ success: false, message: "Unable to change password." });
+    }
+});
+
+router.get("/contribution-instruction", authenticateMember, async (req, res) => {
+    try {
+        const [rows] = await pool.query(`
+            SELECT loan_payment, business_payment, target_savings,
+                   ordinary_savings, status, authorized_at, updated_at
+            FROM member_contribution_instructions
+            WHERE member_id = ?
+            LIMIT 1
+        `, [req.member.memberId]);
+
+        const row = rows[0];
+        return res.json({
+            success: true,
+            instruction: row ? {
+                loanPayment: Number(row.loan_payment),
+                businessPayment: Number(row.business_payment),
+                targetSavings: Number(row.target_savings),
+                ordinarySavings: Number(row.ordinary_savings),
+                status: row.status,
+                authorizedAt: row.authorized_at,
+                updatedAt: row.updated_at
+            } : null
+        });
+    } catch (error) {
+        console.error("Member contribution instruction load error:", error);
+        return res.status(500).json({ success: false, message: "Unable to load your contribution instruction." });
+    }
+});
+
+router.put("/contribution-instruction", authenticateMember, async (req, res) => {
+    try {
+        const fields = ["loanPayment", "businessPayment", "targetSavings", "ordinarySavings"];
+        const values = Object.fromEntries(fields.map((field) => [field, Number(req.body[field] || 0)]));
+        if (fields.some((field) => !Number.isFinite(values[field]) || values[field] < 0)) {
+            return res.status(400).json({ success: false, message: "Every allocation must be a valid amount of zero or more." });
+        }
+        const total = Number(fields.reduce((sum, field) => sum + values[field], 0).toFixed(2));
+        if (total <= 0) {
+            return res.status(400).json({ success: false, message: "Enter at least one contribution allocation." });
+        }
+
+        await pool.query(`
+            INSERT INTO member_contribution_instructions
+                (member_id, loan_payment, business_payment, target_savings, ordinary_savings, status, authorized_at)
+            VALUES (?, ?, ?, ?, ?, 'active', NOW())
+            ON DUPLICATE KEY UPDATE
+                loan_payment = VALUES(loan_payment),
+                business_payment = VALUES(business_payment),
+                target_savings = VALUES(target_savings),
+                ordinary_savings = VALUES(ordinary_savings),
+                status = 'active', authorized_at = NOW()
+        `, [req.member.memberId, values.loanPayment, values.businessPayment, values.targetSavings, values.ordinarySavings]);
+
+        return res.json({
+            success: true,
+            message: "Your monthly contribution instruction has been authorized.",
+            instruction: { ...values, total, status: "active" }
+        });
+    } catch (error) {
+        console.error("Member contribution instruction save error:", error);
+        return res.status(500).json({ success: false, message: "Unable to save your contribution instruction." });
+    }
+});
+
+router.get("/loans/options", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    const connection = await pool.getConnection();
+    try {
+        const [products] = await connection.query(`
+            SELECT product_code, product_name, min_amount, max_amount,
+                   min_tenure_months, max_tenure_months
+            FROM financing_products
+            WHERE product_code IN ('QH-001', 'CL-001') AND is_active = TRUE
+            ORDER BY product_id
+        `);
+        const eligibility = await getMemberEligibility(connection, req.member.memberId);
+        return res.json({
+            success: true,
+            products: products.map(product => ({
+                productCode: product.product_code,
+                productName: product.product_name,
+                minAmount: product.min_amount === null ? null : Number(product.min_amount),
+                maxAmount: product.product_code === "CL-001"
+                    ? 100000
+                    : Number(eligibility.maximumAdditionalNormalLoan),
+                minTenureMonths: Math.max(1, Number(product.min_tenure_months || 1)),
+                maxTenureMonths: product.product_code === "CL-001" ? 5 : 18
+            })),
+            eligibility
+        });
+    } catch (error) {
+        return res.status(400).json({ success: false, message: error.message || "Unable to calculate loan eligibility." });
+    } finally {
+        connection.release();
+    }
+});
+
+router.get("/loans/applications", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    try {
+        const [rows] = await pool.query(`
+            SELECT app.application_id, app.application_no, app.application_date,
+                   app.requested_amount, app.requested_tenure_months, app.purpose,
+                   app.status, app.approved_amount, app.approved_tenure_months,
+                   app.decision_date, fp.product_code, fp.product_name,
+                   fa.financing_id, fa.financing_no, fa.status AS financing_status,
+                   (
+                       SELECT COALESCE(SUM(d.coverage_months), 0)
+                       FROM documents d
+                       WHERE d.entity_type = 'financing_application'
+                         AND d.entity_id = app.application_id
+                         AND d.document_type LIKE 'salary_account_statement_%'
+                   ) AS statement_months
+            FROM financing_applications app
+            JOIN financing_products fp ON fp.product_id = app.product_id
+            LEFT JOIN financing_accounts fa ON fa.application_id = app.application_id
+            WHERE app.member_id = ?
+              AND app.status <> 'cancelled'
+            ORDER BY app.application_date DESC, app.application_id DESC
+        `, [req.member.memberId]);
+        return res.json({
+            success: true,
+            applications: rows.map(row => ({
+                applicationId: row.application_id,
+                applicationNo: row.application_no,
+                applicationDate: row.application_date,
+                productCode: row.product_code,
+                productName: row.product_name,
+                requestedAmount: Number(row.requested_amount),
+                requestedTenureMonths: Number(row.requested_tenure_months),
+                purpose: row.purpose,
+                status: row.status,
+                approvedAmount: row.approved_amount === null ? null : Number(row.approved_amount),
+                approvedTenureMonths: row.approved_tenure_months === null ? null : Number(row.approved_tenure_months),
+                decisionDate: row.decision_date,
+                financingId: row.financing_id,
+                financingNo: row.financing_no,
+                financingStatus: row.financing_status,
+                statementMonths: Number(row.statement_months || 0),
+                requiredStatementMonths: row.product_code === "QH-001" ? 3 : 0
+            }))
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to load your loan applications." });
+    }
+});
+
+router.post("/loans/applications/:applicationId/cancel", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const applicationId = Number(req.params.applicationId);
+        const [applications] = await connection.query(`
+            SELECT application_id, status
+            FROM financing_applications
+            WHERE application_id = ? AND member_id = ?
+            FOR UPDATE
+        `, [applicationId, req.member.memberId]);
+        if (!applications.length) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Loan application not found." });
+        }
+        if (applications[0].status !== "draft") {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "Only an incomplete draft can be cleared." });
+        }
+        await connection.query(
+            "UPDATE financing_applications SET status = 'cancelled', decision_date = CURDATE() WHERE application_id = ?",
+            [applicationId]
+        );
+        await connection.commit();
+        return res.json({ success: true, message: "The incomplete draft has been cleared." });
+    } catch (error) {
+        await connection.rollback();
+        return res.status(500).json({ success: false, message: error.message || "Unable to clear this draft." });
+    } finally {
+        connection.release();
+    }
+});
+
+router.post("/loans/applications", authenticateMember, memberStatementUpload.single("statement"), async (req, res) => {
+    let connection;
+    let committed = false;
+    const removeUploadedFile = () => {
+        if (req.file?.path) {
+            try { fs.unlinkSync(req.file.path); } catch { /* file may already be absent */ }
+        }
+    };
+    try {
+        if (req.member.mustChangePassword) {
+            removeUploadedFile();
+            return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+        }
+        connection = await pool.getConnection();
+        await connection.beginTransaction();
+        const memberId = req.member.memberId;
+        const requestBody = req.body || {};
+        const productCode = String(requestBody.productCode || "").trim();
+        const requestedAmount = Number(requestBody.amount);
+        const requestedTenure = Number(requestBody.tenureMonths);
+        const purpose = String(requestBody.purpose || "").trim();
+
+        if (!productCode || !Number.isFinite(requestedAmount) || requestedAmount <= 0 ||
+            !Number.isInteger(requestedTenure) || !purpose) {
+            await connection.rollback();
+            removeUploadedFile();
+            return res.status(400).json({ success: false, message: "Product, amount, tenure and purpose are required." });
+        }
+        if (purpose.length > 255) {
+            await connection.rollback();
+            removeUploadedFile();
+            return res.status(400).json({ success: false, message: "Purpose cannot exceed 255 characters." });
+        }
+
+        const [products] = await connection.query(`
+            SELECT product_id, product_code, product_name
+            FROM financing_products
+            WHERE product_code = ? AND product_code IN ('QH-001', 'CL-001')
+              AND is_active = TRUE
+            LIMIT 1
+        `, [productCode]);
+        if (!products.length) {
+            await connection.rollback();
+            removeUploadedFile();
+            return res.status(400).json({ success: false, message: "Selected loan product is invalid or inactive." });
+        }
+        const product = products[0];
+        const maximumTenure = product.product_code === "CL-001" ? 5 : 18;
+        if (requestedTenure < 1 || requestedTenure > maximumTenure) {
+            await connection.rollback();
+            removeUploadedFile();
+            return res.status(400).json({ success: false, message: `${product.product_name} tenure must be between 1 and ${maximumTenure} months.` });
+        }
+
+        const eligibility = await getMemberEligibility(connection, memberId);
+        const proposedMonthlyInstallment = Number((requestedAmount / requestedTenure).toFixed(2));
+        if (product.product_code === "QH-001" && requestedAmount > eligibility.maximumAdditionalNormalLoan) {
+            await connection.rollback();
+            removeUploadedFile();
+            return res.status(400).json({
+                success: false,
+                message: `Amount exceeds your available 2x ordinary-savings limit of NGN ${eligibility.maximumAdditionalNormalLoan.toFixed(2)}.`
+            });
+        }
+        if (product.product_code === "CL-001" && requestedAmount > 100000) {
+            await connection.rollback();
+            removeUploadedFile();
+            return res.status(400).json({ success: false, message: "Compassion Loan cannot exceed NGN 100,000." });
+        }
+        if (proposedMonthlyInstallment > eligibility.availableMonthlyCapacity) {
+            await connection.rollback();
+            removeUploadedFile();
+            return res.status(400).json({
+                success: false,
+                message: `Estimated monthly installment exceeds your available monthly capacity of NGN ${eligibility.availableMonthlyCapacity.toFixed(2)}.`
+            });
+        }
+
+        if (product.product_code === "QH-001" && !req.file) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: "Upload one combined salary-account statement file covering at least three months." });
+        }
+        if (product.product_code === "CL-001" && req.file) removeUploadedFile();
+
+        const prefix = product.product_code === "CL-001" ? "COMP" : "LOAN";
+        const applicationNo = `${prefix}-${Date.now()}-${memberId}`;
+        const initialStatus = "submitted";
+        const [result] = await connection.query(`
+            INSERT INTO financing_applications
+                (member_id, product_id, application_no, requested_amount,
+                 requested_tenure_months, purpose, application_date, status)
+            VALUES (?, ?, ?, ?, ?, ?, CURDATE(), ?)
+        `, [memberId, product.product_id, applicationNo, requestedAmount, requestedTenure, purpose, initialStatus]);
+        if (product.product_code === "QH-001") {
+            await connection.query(`
+                INSERT INTO documents
+                    (entity_type, entity_id, document_type, coverage_months, file_name, storage_key,
+                     mime_type, file_size_bytes, uploaded_by, uploaded_by_member_id)
+                VALUES ('financing_application', ?, 'salary_account_statement_combined', 3, ?, ?, ?, ?, NULL, ?)
+            `, [result.insertId, req.file.originalname, req.file.filename, req.file.mimetype,
+                req.file.size, memberId]);
+        }
+        await connection.commit();
+        committed = true;
+        return res.status(201).json({
+            success: true,
+            message: product.product_code === "CL-001"
+                ? "Compassion Loan application submitted. Target processing time is within 24 hours."
+                : "Normal Loan application and combined three-month salary-account statement submitted for cooperative review.",
+            application: {
+                applicationId: result.insertId,
+                applicationNo,
+                productCode: product.product_code,
+                productName: product.product_name,
+                requestedAmount,
+                requestedTenureMonths: requestedTenure,
+                status: initialStatus,
+                requiresStatements: product.product_code === "QH-001",
+                requiredStatementMonths: product.product_code === "QH-001" ? 3 : 0
+            }
+        });
+    } catch (error) {
+        if (connection) await connection.rollback();
+        if (!committed) removeUploadedFile();
+        console.error("Member loan application error:", error);
+        return res.status(500).json({ success: false, message: error.message || "Unable to submit loan application." });
+    } finally {
+        if (connection) connection.release();
+    }
+});
+
+router.get("/loans/applications/:applicationId/statements", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    try {
+        const applicationId = Number(req.params.applicationId);
+        const [applications] = await pool.query(
+            "SELECT application_id FROM financing_applications WHERE application_id = ? AND member_id = ? LIMIT 1",
+            [applicationId, req.member.memberId]
+        );
+        if (!applications.length) return res.status(404).json({ success: false, message: "Loan application not found." });
+        const [documents] = await pool.query(`
+            SELECT document_id, document_type, coverage_months, file_name, mime_type,
+                   file_size_bytes, uploaded_at
+            FROM documents
+            WHERE entity_type = 'financing_application' AND entity_id = ?
+              AND document_type LIKE 'salary_account_statement_%'
+            ORDER BY document_type DESC, document_id DESC
+        `, [applicationId]);
+        return res.json({
+            success: true,
+            requiredMonths: 3,
+            uploadedMonths: documents.reduce((total, document) => total + Number(document.coverage_months || 1), 0),
+            documents: documents.map(document => ({
+                documentId: document.document_id,
+                statementMonth: document.document_type === "salary_account_statement_combined"
+                    ? "Combined (3+ months)"
+                    : document.document_type.replace("salary_account_statement_", "").replace("_", "-"),
+                fileName: document.file_name,
+                mimeType: document.mime_type,
+                fileSizeBytes: Number(document.file_size_bytes || 0),
+                uploadedAt: document.uploaded_at
+            }))
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to load salary statements." });
+    }
+});
+
+router.post(
+    "/loans/applications/:applicationId/statements",
+    authenticateMember,
+    memberStatementUpload.single("statement"),
+    async (req, res) => {
+        let connection;
+        let committed = false;
+        const removeUploadedFile = () => {
+            if (req.file?.path) {
+                try { fs.unlinkSync(req.file.path); } catch { /* file may already be absent */ }
+            }
+        };
+        try {
+            if (req.member.mustChangePassword) {
+                removeUploadedFile();
+                return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+            }
+            const applicationId = Number(req.params.applicationId);
+            const statementMonth = String(req.body.statementMonth || "");
+            if (!applicationId || !req.file || !/^\d{4}-(0[1-9]|1[0-2])$/.test(statementMonth)) {
+                removeUploadedFile();
+                return res.status(400).json({ success: false, message: "Statement file and statement month are required." });
+            }
+            const currentMonth = new Date().toISOString().slice(0, 7);
+            if (statementMonth > currentMonth) {
+                removeUploadedFile();
+                return res.status(400).json({ success: false, message: "A future statement month cannot be uploaded." });
+            }
+            connection = await pool.getConnection();
+            await connection.beginTransaction();
+            const [applications] = await connection.query(`
+                SELECT app.application_id, app.status, fp.product_code
+                FROM financing_applications app
+                JOIN financing_products fp ON fp.product_id = app.product_id
+                WHERE app.application_id = ? AND app.member_id = ?
+                FOR UPDATE
+            `, [applicationId, req.member.memberId]);
+            if (!applications.length || applications[0].product_code !== "QH-001") {
+                await connection.rollback(); removeUploadedFile();
+                return res.status(404).json({ success: false, message: "Normal-loan draft not found." });
+            }
+            if (applications[0].status !== "draft") {
+                await connection.rollback(); removeUploadedFile();
+                return res.status(409).json({ success: false, message: "Statements can only be uploaded before the application is submitted." });
+            }
+            const documentType = `salary_account_statement_${statementMonth.replace("-", "_")}`;
+            const [existing] = await connection.query(`
+                SELECT document_id FROM documents
+                WHERE entity_type = 'financing_application' AND entity_id = ? AND document_type = ? LIMIT 1
+            `, [applicationId, documentType]);
+            if (existing.length) {
+                await connection.rollback(); removeUploadedFile();
+                return res.status(409).json({ success: false, message: "A statement is already uploaded for that month." });
+            }
+            const [result] = await connection.query(`
+                INSERT INTO documents
+                    (entity_type, entity_id, document_type, file_name, storage_key,
+                     mime_type, file_size_bytes, uploaded_by, uploaded_by_member_id)
+                VALUES ('financing_application', ?, ?, ?, ?, ?, ?, NULL, ?)
+            `, [applicationId, documentType, req.file.originalname, req.file.filename,
+                req.file.mimetype, req.file.size, req.member.memberId]);
+            await connection.commit();
+            committed = true;
+            return res.status(201).json({ success: true, document: {
+                documentId: result.insertId, statementMonth, fileName: req.file.originalname
+            } });
+        } catch (error) {
+            if (connection) await connection.rollback();
+            if (!committed) removeUploadedFile();
+            return res.status(500).json({ success: false, message: error.message || "Unable to upload salary statement." });
+        } finally {
+            if (connection) connection.release();
+        }
+    }
+);
+
+router.post("/loans/applications/:applicationId/submit", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const applicationId = Number(req.params.applicationId);
+        const [rows] = await connection.query(`
+            SELECT app.application_id, app.member_id, app.requested_amount,
+                   app.requested_tenure_months, app.status, fp.product_code
+            FROM financing_applications app
+            JOIN financing_products fp ON fp.product_id = app.product_id
+            WHERE app.application_id = ? AND app.member_id = ?
+            FOR UPDATE
+        `, [applicationId, req.member.memberId]);
+        if (!rows.length || rows[0].product_code !== "QH-001") {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Normal-loan draft not found." });
+        }
+        const application = rows[0];
+        if (application.status !== "draft") {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "This application has already been submitted." });
+        }
+        const [documentRows] = await connection.query(`
+            SELECT COALESCE(SUM(coverage_months), 0) AS month_count
+            FROM documents
+            WHERE entity_type = 'financing_application' AND entity_id = ?
+              AND document_type LIKE 'salary_account_statement_%'
+        `, [applicationId]);
+        if (Number(documentRows[0].month_count) < 3) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "Upload a combined salary-account statement file covering at least three months before submitting." });
+        }
+        const eligibility = await getMemberEligibility(connection, req.member.memberId);
+        const amount = Number(application.requested_amount);
+        const installment = Number((amount / Number(application.requested_tenure_months)).toFixed(2));
+        if (amount > eligibility.maximumAdditionalNormalLoan || installment > eligibility.availableMonthlyCapacity) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "Your eligibility changed while the request was a draft. Review the amount and create a new request." });
+        }
+        await connection.query(
+            "UPDATE financing_applications SET status = 'submitted', application_date = CURDATE() WHERE application_id = ?",
+            [applicationId]
+        );
+        await connection.commit();
+        return res.json({ success: true, message: "Normal-loan application submitted for cooperative review." });
+    } catch (error) {
+        await connection.rollback();
+        return res.status(500).json({ success: false, message: error.message || "Unable to submit normal-loan application." });
+    } finally {
+        connection.release();
+    }
+});
+
+router.get("/business/options", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    const connection = await pool.getConnection();
+    try {
+        const [settingsRows] = await connection.query(`
+            SELECT setting_key, setting_value FROM system_settings
+            WHERE setting_key IN ('internal_business_max_months', 'internal_business_profit_percent')
+        `);
+        const settings = Object.fromEntries(settingsRows.map((row) => [row.setting_key, Number(row.setting_value)]));
+        const eligibility = await getMemberEligibility(connection, req.member.memberId);
+        return res.json({ success: true, products: [
+            { productCode: "STANDARD_INTERNAL", productName: "Standard Internal Business", profitPercent: settings.internal_business_profit_percent || 10, minTenureMonths: 1, maxTenureMonths: settings.internal_business_max_months || 10 },
+            { productCode: "RAMADAN_FOODSTUFF", productName: "Ramadan Foodstuff", profitPercent: 5, minTenureMonths: 3, maxTenureMonths: 3 },
+            { productCode: "ILEYA_RAM", productName: "Ileya Ram", profitPercent: 5, minTenureMonths: 4, maxTenureMonths: 4 }
+        ], eligibility });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: error.message || "Unable to load business options." });
+    } finally {
+        connection.release();
+    }
+});
+
+router.get("/business/applications", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    try {
+        const [rows] = await pool.query(`
+            SELECT business_id, business_no, item_description, cost_price, profit_percent,
+                   profit_amount, selling_price, tenure_months, installment_amount,
+                   transaction_date, first_due_date, maturity_date, total_paid, status
+            FROM business_transactions
+            WHERE business_type = 'internal' AND member_id = ? AND status <> 'cancelled'
+            ORDER BY transaction_date DESC, business_id DESC
+        `, [req.member.memberId]);
+        return res.json({ success: true, applications: rows.map((row) => ({
+            businessId: row.business_id,
+            businessNo: row.business_no,
+            productCode: Number(row.profit_percent) === 5 && Number(row.tenure_months) === 3 ? "RAMADAN_FOODSTUFF" : Number(row.profit_percent) === 5 && Number(row.tenure_months) === 4 ? "ILEYA_RAM" : "STANDARD_INTERNAL",
+            itemDescription: row.item_description,
+            costPrice: Number(row.cost_price), profitPercent: Number(row.profit_percent),
+            profitAmount: Number(row.profit_amount), sellingPrice: Number(row.selling_price),
+            tenureMonths: Number(row.tenure_months), installmentAmount: Number(row.installment_amount),
+            transactionDate: row.transaction_date, firstDueDate: row.first_due_date,
+            maturityDate: row.maturity_date, totalPaid: Number(row.total_paid || 0), status: row.status
+        })) });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: error.message || "Unable to load your business requests." });
+    }
+});
+
+router.post("/business/applications", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const productCode = String(req.body.productCode || "").trim().toUpperCase();
+        const itemDescription = String(req.body.itemDescription || "").trim();
+        const cost = Number(req.body.costPrice);
+        const tenure = Number(req.body.tenureMonths);
+        const firstDueDate = String(req.body.firstDueDate || "");
+        if (!["STANDARD_INTERNAL", "RAMADAN_FOODSTUFF", "ILEYA_RAM"].includes(productCode) ||
+            !itemDescription || itemDescription.length > 255 || !Number.isFinite(cost) || cost <= 0 ||
+            !Number.isInteger(tenure) || !/^\d{4}-\d{2}-\d{2}$/.test(firstDueDate)) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: "Product, item description, valid cost, tenure and first deduction date are required." });
+        }
+        if (firstDueDate < formatLocalDate(new Date())) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: "First deduction date cannot be in the past." });
+        }
+        const [settingsRows] = await connection.query(`SELECT setting_key, setting_value FROM system_settings WHERE setting_key IN ('internal_business_max_months','internal_business_profit_percent')`);
+        const settings = Object.fromEntries(settingsRows.map((row) => [row.setting_key, Number(row.setting_value)]));
+        const profitPercent = productCode === "STANDARD_INTERNAL" ? settings.internal_business_profit_percent || 10 : 5;
+        const maximumTenure = productCode === "RAMADAN_FOODSTUFF" ? 3 : productCode === "ILEYA_RAM" ? 4 : settings.internal_business_max_months || 10;
+        if ((productCode !== "STANDARD_INTERNAL" && tenure !== maximumTenure) || tenure < 1 || tenure > maximumTenure) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: `${productCode === "RAMADAN_FOODSTUFF" ? "Ramadan Foodstuff" : productCode === "ILEYA_RAM" ? "Ileya Ram" : "Internal Business"} tenure must be ${productCode === "STANDARD_INTERNAL" ? `between 1 and ${maximumTenure}` : `exactly ${maximumTenure}`} months.` });
+        }
+        const costCents = Math.round(cost * 100);
+        const profitCents = Math.round(costCents * profitPercent / 100);
+        const sellingPriceCents = costCents + profitCents;
+        const installmentCents = Math.floor(sellingPriceCents / tenure);
+        const eligibility = await getMemberEligibility(connection, req.member.memberId);
+        if (installmentCents / 100 > eligibility.availableMonthlyCapacity) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: `Estimated installment exceeds your available monthly capacity of NGN ${eligibility.availableMonthlyCapacity.toFixed(2)}.` });
+        }
+        const firstDue = new Date(`${firstDueDate}T00:00:00`);
+        const maturity = new Date(firstDue);
+        maturity.setMonth(maturity.getMonth() + tenure - 1);
+        const businessNo = `INT-${Date.now()}-${req.member.memberId}`;
+        const [result] = await connection.query(`
+            INSERT INTO business_transactions
+                (business_no, business_type, member_id, external_customer_id, item_description,
+                 cost_price, profit_percent, profit_amount, selling_price, tenure_months,
+                 installment_amount, transaction_date, first_due_date, maturity_date,
+                 total_paid, status, created_by, created_by_member_id)
+            VALUES (?, 'internal', ?, NULL, ?, ?, ?, ?, ?, ?, ?, CURDATE(), ?, ?, 0, 'pending', NULL, ?)
+        `, [businessNo, req.member.memberId, itemDescription, cost, profitPercent,
+            profitCents / 100, sellingPriceCents / 100, tenure, installmentCents / 100,
+            firstDueDate, formatLocalDate(maturity), req.member.memberId]);
+        let allocatedCents = 0;
+        for (let installmentNo = 1; installmentNo <= tenure; installmentNo += 1) {
+            const due = new Date(firstDue);
+            due.setMonth(due.getMonth() + installmentNo - 1);
+            const amountDueCents = installmentNo === tenure ? sellingPriceCents - allocatedCents : installmentCents;
+            if (installmentNo !== tenure) allocatedCents += installmentCents;
+            await connection.query(`INSERT INTO business_installments
+                (business_id, installment_no, due_date, amount_due, amount_paid, status)
+                VALUES (?, ?, ?, ?, 0, 'pending')`, [result.insertId, installmentNo, formatLocalDate(due), amountDueCents / 100]);
+        }
+        await connection.commit();
+        return res.status(201).json({ success: true, message: "Internal Business request submitted for cooperative review.", application: {
+            businessId: result.insertId, businessNo, status: "pending", sellingPrice: sellingPriceCents / 100,
+            installmentAmount: installmentCents / 100
+        } });
+    } catch (error) {
+        await connection.rollback();
+        return res.status(500).json({ success: false, message: error.message || "Unable to submit your business request." });
+    } finally {
+        connection.release();
+    }
+});
+
+router.get("/profile/photo", authenticateMember, async (req, res) => {
+    try {
+        const [rows] = await pool.query(`SELECT profile_photo_file_name, profile_photo_storage_key,
+            profile_photo_mime_type FROM members WHERE member_id = ? LIMIT 1`, [req.member.memberId]);
+        if (!rows.length || !rows[0].profile_photo_storage_key) {
+            return res.status(404).json({ success: false, message: "Profile photo not found." });
+        }
+        const filePath = path.resolve(memberPhotoRoot, rows[0].profile_photo_storage_key);
+        if (!filePath.startsWith(`${memberPhotoRoot}${path.sep}`) || !fs.existsSync(filePath)) {
+            return res.status(404).json({ success: false, message: "Stored profile photo is unavailable." });
+        }
+        res.type(rows[0].profile_photo_mime_type || "image/jpeg");
+        res.setHeader("Content-Disposition", `inline; filename="${path.basename(rows[0].profile_photo_file_name || "profile-photo").replaceAll('"', "")}"`);
+        return res.sendFile(filePath);
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to load profile photo." });
+    }
+});
+
+router.post("/profile/photo", authenticateMember, memberPhotoUpload.single("photo"), async (req, res) => {
+    const removeFile = (filePath) => { if (filePath) { try { fs.unlinkSync(filePath); } catch { /* file may already be absent */ } } };
+    if (!req.file) return res.status(400).json({ success: false, message: "Select a JPG or PNG profile photo." });
+    if (req.member.mustChangePassword) {
+        removeFile(req.file.path);
+        return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    }
+    const connection = await pool.getConnection();
+    let committed = false;
+    try {
+        await connection.beginTransaction();
+        const [rows] = await connection.query("SELECT profile_photo_storage_key FROM members WHERE member_id = ? FOR UPDATE", [req.member.memberId]);
+        if (!rows.length) {
+            await connection.rollback(); removeFile(req.file.path);
+            return res.status(404).json({ success: false, message: "Member not found." });
+        }
+        const previousKey = rows[0].profile_photo_storage_key;
+        await connection.query(`UPDATE members SET profile_photo_file_name = ?, profile_photo_storage_key = ?,
+            profile_photo_mime_type = ?, profile_photo_updated_at = NOW() WHERE member_id = ?`,
+        [req.file.originalname, req.file.filename, req.file.mimetype, req.member.memberId]);
+        await connection.commit(); committed = true;
+        if (previousKey) {
+            const previousPath = path.resolve(memberPhotoRoot, previousKey);
+            if (previousPath.startsWith(`${memberPhotoRoot}${path.sep}`)) removeFile(previousPath);
+        }
+        return res.json({ success: true, message: "Profile photo updated successfully." });
+    } catch (error) {
+        if (!committed) { await connection.rollback(); removeFile(req.file.path); }
+        return res.status(500).json({ success: false, message: error.message || "Unable to update profile photo." });
+    } finally { connection.release(); }
+});
+
+router.get("/me", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) {
+        return res.status(403).json({
+            success: false,
+            code: "PASSWORD_CHANGE_REQUIRED",
+            message: "Change your initial password before viewing your account."
+        });
+    }
+    const memberId = req.member.memberId;
+    try {
+        const [members] = await pool.query(
+            `
+            SELECT m.member_id, m.membership_no, m.first_name, m.middle_name,
+                   m.last_name, m.phone, m.email, m.gender, m.date_of_birth,
+                   m.address, m.occupation, m.joined_date, m.status,
+                   m.profile_photo_storage_key, m.profile_photo_updated_at,
+                   nr.rank_name
+            FROM members m
+            LEFT JOIN nis_ranks nr ON nr.rank_id = m.rank_id
+            WHERE m.member_id = ?
+            LIMIT 1
+            `,
+            [memberId]
+        );
+
+        const [accountRows] = await pool.query(
+            `
+            SELECT mat.category, mat.name, ma.account_no,
+                   COALESCE(SUM(CASE WHEN mle.direction = 'credit' THEN mle.amount ELSE -mle.amount END), 0) AS balance
+            FROM member_accounts ma
+            JOIN member_account_types mat ON mat.account_type_id = ma.account_type_id
+            LEFT JOIN member_ledger_entries mle ON mle.member_account_id = ma.member_account_id
+            LEFT JOIN receipts original_receipt
+              ON mle.source_type = 'receipt' AND original_receipt.receipt_id = mle.source_id
+            WHERE ma.member_id = ?
+              AND (mle.source_type IS NULL OR mle.source_type <> 'receipt' OR original_receipt.status IS NULL OR original_receipt.status <> 'reversed')
+              AND (mle.source_type IS NULL OR mle.source_type <> 'receipt_reversal')
+            GROUP BY ma.member_account_id, mat.category, mat.name, ma.account_no
+            ORDER BY mat.category, ma.account_no
+            `,
+            [memberId]
+        );
+
+        const [financingRows] = await pool.query(
+            `
+            SELECT COUNT(*) AS account_count,
+                   COALESCE(SUM(fa.total_repayable - COALESCE(p.paid, 0)), 0) AS outstanding
+            FROM financing_accounts fa
+            LEFT JOIN (
+                SELECT financing_id, SUM(amount_paid) AS paid
+                FROM financing_installments
+                GROUP BY financing_id
+            ) p ON p.financing_id = fa.financing_id
+            WHERE fa.member_id = ?
+              AND fa.status IN ('approved', 'active', 'restructured', 'defaulted')
+            `,
+            [memberId]
+        );
+
+        const [businessRows] = await pool.query(
+            `
+            SELECT COUNT(*) AS account_count,
+                   COALESCE(SUM(selling_price - total_paid), 0) AS outstanding
+            FROM business_transactions
+            WHERE member_id = ? AND business_type = 'internal'
+              AND status IN ('pending', 'approved', 'active', 'defaulted')
+            `,
+            [memberId]
+        );
+
+        const [receiptRows] = await pool.query(
+            `
+            SELECT receipt_no, DATE_FORMAT(receipt_date, '%Y-%m-%d') AS receipt_date,
+                   amount, purpose, status
+            FROM receipts
+            WHERE member_id = ?
+            ORDER BY receipt_date DESC, receipt_id DESC
+            LIMIT 6
+            `,
+            [memberId]
+        );
+
+        const member = members[0];
+        return res.json({
+            success: true,
+            portal: {
+                profile: {
+                    memberId: member.member_id,
+                    membershipNo: member.membership_no,
+                    fullName: [member.first_name, member.middle_name, member.last_name].filter(Boolean).join(" "),
+                    phone: member.phone,
+                    email: member.email,
+                    gender: member.gender,
+                    dateOfBirth: member.date_of_birth,
+                    address: member.address,
+                    occupation: member.occupation,
+                    hasProfilePhoto: Boolean(member.profile_photo_storage_key),
+                    profilePhotoUpdatedAt: member.profile_photo_updated_at,
+                    joinedDate: member.joined_date,
+                    status: member.status,
+                    rank: member.rank_name
+                },
+                accounts: accountRows.map(row => ({
+                    category: row.category,
+                    name: row.name,
+                    accountNo: row.account_no,
+                    balance: Number(row.balance || 0)
+                })),
+                financing: {
+                    count: Number(financingRows[0].account_count || 0),
+                    outstanding: Number(financingRows[0].outstanding || 0)
+                },
+                internalBusiness: {
+                    count: Number(businessRows[0].account_count || 0),
+                    outstanding: Number(businessRows[0].outstanding || 0)
+                },
+                recentReceipts: receiptRows.map(row => ({
+                    receiptNo: row.receipt_no,
+                    receiptDate: row.receipt_date,
+                    amount: Number(row.amount),
+                    purpose: row.purpose,
+                    status: row.status
+                }))
+            }
+        });
+    } catch (error) {
+        console.error("Member portal summary error:", error);
+        return res.status(500).json({ success: false, message: "Unable to load member dashboard." });
+    }
+});
+
+module.exports = router;
