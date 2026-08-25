@@ -15,7 +15,7 @@ function Login() {
 
         try {
             const response = await api.post(
-                "https://cooperative-system-6mnn.vercel.app/auth/login",
+                "/auth/login",
                 {
                     username,
                     password,
