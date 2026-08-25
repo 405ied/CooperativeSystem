@@ -34,6 +34,11 @@ function Collections() {
 
     const [pendingDeposits, setPendingDeposits] = useState([]);
     const [finalizingId, setFinalizingId] = useState(null);
+    const [receipts, setReceipts] = useState([]);
+    const [receiptSearch, setReceiptSearch] = useState("");
+    const [reversingReceipt, setReversingReceipt] = useState(null);
+    const [reversalReason, setReversalReason] = useState("");
+    const [reversing, setReversing] = useState(false);
 
 
     const today =
@@ -89,6 +94,7 @@ function Collections() {
                     memberResponse,
                     optionsResponse,
                     pendingResponse,
+                    receiptResponse,
                 ] =
                     await Promise.all([
                         api.get(
@@ -99,6 +105,7 @@ function Collections() {
                             "/collections/payment-options"
                         ),
                         api.get("/collections/pending-deposits"),
+                        api.get("/collections/receipts"),
                     ]);
 
 
@@ -109,6 +116,7 @@ function Collections() {
                     optionsResponse.data;
 
                 setPendingDeposits(pendingResponse.data.deposits || []);
+                setReceipts(receiptResponse.data.receipts || []);
 
 
                 setMembers(
@@ -462,6 +470,34 @@ function Collections() {
         } catch (requestError) {
             setError(requestError.response?.data?.message || "Unable to post this allocated deposit.");
         } finally { setFinalizingId(null); }
+    };
+
+    const searchReceipts = async (event) => {
+        event.preventDefault();
+        setError("");
+        try {
+            const { data } = await api.get("/collections/receipts", { params: { search: receiptSearch.trim() } });
+            setReceipts(data.receipts || []);
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to search receipt history.");
+        }
+    };
+
+    const reverseReceipt = async (event) => {
+        event.preventDefault();
+        if (!reversingReceipt || !reversalReason.trim()) return;
+        setReversing(true); setError(""); setSuccess("");
+        try {
+            const { data } = await api.post(`/collections/${reversingReceipt.receiptId}/reverse`, { reason: reversalReason.trim() });
+            setSuccess(data.message || `Receipt ${reversingReceipt.receiptNo} reversed successfully.`);
+            setReversingReceipt(null); setReversalReason("");
+            const response = await api.get("/collections/receipts", { params: { search: receiptSearch.trim() } });
+            setReceipts(response.data.receipts || []);
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to reverse this receipt.");
+        } finally {
+            setReversing(false);
+        }
     };
 
 
@@ -919,6 +955,37 @@ function Collections() {
                     <button type="button" className="primary-button" disabled={deposit.status !== "ready_to_post" || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>
                 </article>)}</div>
             </section>
+
+            <section className="dashboard-panel">
+                <div className="panel-header"><div><span className="section-eyebrow">Audit control</span><h3>Posted Receipts</h3><p>Search, review allocations and reverse an incorrect posted receipt.</p></div></div>
+                <form className="members-toolbar" onSubmit={searchReceipts}>
+                    <div className="search-box"><input type="search" value={receiptSearch} onChange={(event) => setReceiptSearch(event.target.value)} placeholder="Membership no., receipt no., reference or member name" /></div>
+                    <button type="submit" className="secondary-button">Search receipts</button>
+                </form>
+                <div className="table-wrapper">
+                    <table className="dashboard-table">
+                        <thead><tr><th>Receipt</th><th>Member</th><th>Date</th><th>Reference</th><th>Amount</th><th>Allocations</th><th>Status</th><th>Action</th></tr></thead>
+                        <tbody>{receipts.map((receipt) => <tr key={receipt.receiptId}>
+                            <td><strong className="receipt-number">{receipt.receiptNo}</strong><small>ID #{receipt.receiptId}</small></td>
+                            <td><strong>{receipt.memberName}</strong><small>{receipt.membershipNo}</small></td>
+                            <td>{String(receipt.receiptDate).slice(0, 10)}</td>
+                            <td>{receipt.externalReference || receipt.paymentMethod}</td>
+                            <td className="amount-cell">{money(receipt.amount)}</td>
+                            <td>{receipt.allocations.length ? receipt.allocations.map((allocation) => <small key={`${receipt.receiptId}-${allocation.allocationType}`}>{allocation.allocationType.replaceAll("_", " ")}: {money(allocation.amount)}</small>) : "—"}</td>
+                            <td><span className={`status-badge ${receipt.status}`}>{receipt.status}</span>{receipt.reversalReason && <small>{receipt.reversalReason}</small>}</td>
+                            <td>{receipt.status === "posted" ? <button type="button" className="table-action-button" onClick={() => { setReversingReceipt(receipt); setReversalReason(""); }}>Reverse</button> : "—"}</td>
+                        </tr>)}</tbody>
+                    </table>
+                    {!receipts.length && <div className="empty-state">No matching member-payment receipts found.</div>}
+                </div>
+            </section>
+
+            {reversingReceipt && <form className="dashboard-panel loan-disbursement-form" onSubmit={reverseReceipt}>
+                <div className="panel-header"><div><span className="section-eyebrow">Controlled reversal</span><h3>Reverse {reversingReceipt.receiptNo}</h3><p>{reversingReceipt.memberName} · {money(reversingReceipt.amount)}</p></div></div>
+                <p className="loan-form-note">This posts a reversing journal and preserves the original receipt in the audit trail. It cannot be undone from this screen.</p>
+                <label className="payment-field"><span>Mandatory reversal reason</span><textarea rows="3" required value={reversalReason} onChange={(event) => setReversalReason(event.target.value)} placeholder="Explain why this receipt must be reversed" /></label>
+                <div className="payment-form-actions"><button type="button" className="table-action-button" disabled={reversing} onClick={() => { setReversingReceipt(null); setReversalReason(""); }}>Cancel</button><button type="submit" className="primary-button large" disabled={reversing || !reversalReason.trim()}>{reversing ? "Reversing..." : "Confirm Reversal"}</button></div>
+            </form>}
 
         </DashboardLayout>
     );

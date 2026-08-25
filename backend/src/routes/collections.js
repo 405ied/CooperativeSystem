@@ -3380,6 +3380,75 @@ router.post(
     requireRole("Super Administrator", "Manager", "Accountant", "Cashier"),
     postMemberPayment
 );
+
+router.get(
+    "/receipts",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager", "Accountant", "Cashier"),
+    async (req, res) => {
+        try {
+            const search = String(req.query.search || "").trim();
+            const like = `%${search}%`;
+            const [receipts] = await pool.query(`
+                SELECT r.receipt_id, r.receipt_no, r.receipt_date, r.amount,
+                       r.external_reference, r.status, r.reversal_reason, r.reversed_at,
+                       m.member_id, m.membership_no,
+                       CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) AS member_name,
+                       pm.name AS payment_method
+                FROM receipts r
+                LEFT JOIN members m ON m.member_id = r.member_id
+                JOIN payment_methods pm ON pm.payment_method_id = r.payment_method_id
+                WHERE (? = '' OR r.receipt_no LIKE ? OR r.external_reference LIKE ?
+                    OR m.membership_no LIKE ? OR m.first_name LIKE ? OR m.last_name LIKE ?)
+                  AND r.purpose = 'Member payment - automatic allocation'
+                ORDER BY r.receipt_id DESC
+                LIMIT 100
+            `, [search, like, like, like, like, like]);
+
+            let allocations = [];
+            if (receipts.length) {
+                const ids = receipts.map((receipt) => receipt.receipt_id);
+                [allocations] = await pool.query(`
+                    SELECT receipt_id, allocation_type, amount
+                    FROM receipt_allocations
+                    WHERE receipt_id IN (?)
+                    ORDER BY allocation_id
+                `, [ids]);
+            }
+            const allocationsByReceipt = new Map();
+            for (const allocation of allocations) {
+                if (!allocationsByReceipt.has(allocation.receipt_id)) allocationsByReceipt.set(allocation.receipt_id, []);
+                allocationsByReceipt.get(allocation.receipt_id).push({
+                    allocationType: allocation.allocation_type,
+                    amount: Number(allocation.amount)
+                });
+            }
+
+            return res.json({
+                success: true,
+                receipts: receipts.map((receipt) => ({
+                    receiptId: receipt.receipt_id,
+                    receiptNo: receipt.receipt_no,
+                    receiptDate: receipt.receipt_date,
+                    amount: Number(receipt.amount),
+                    externalReference: receipt.external_reference,
+                    status: receipt.status,
+                    reversalReason: receipt.reversal_reason,
+                    reversedAt: receipt.reversed_at,
+                    memberId: receipt.member_id,
+                    membershipNo: receipt.membership_no,
+                    memberName: receipt.member_name,
+                    paymentMethod: receipt.payment_method,
+                    allocations: allocationsByReceipt.get(receipt.receipt_id) || []
+                }))
+            });
+        } catch (error) {
+            console.error("Receipt history error:", error);
+            return res.status(500).json({ success: false, message: "Unable to load receipt history." });
+        }
+    }
+);
+
 router.post(
     "/:receiptId/reverse",
     authenticateToken,
