@@ -248,6 +248,7 @@ function Members() {
                 <button
                     type="button"
                     className="primary-button"
+                    onClick={() => navigate("/members/new")}
                 >
                     + New Member
                 </button>
