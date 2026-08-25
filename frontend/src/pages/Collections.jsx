@@ -10,6 +10,12 @@ import DashboardLayout from "../layouts/DashboardLayout";
 
 function Collections() {
 
+    let storedUser = null;
+    try { storedUser = JSON.parse(localStorage.getItem("user") || "null"); } catch { storedUser = null; }
+    const canReverse = (storedUser?.roles || []).some(
+        (role) => ["Super Administrator", "Financial Secretary"].includes(role)
+    );
+
     const [members, setMembers] =
         useState([]);
 
@@ -973,14 +979,14 @@ function Collections() {
                             <td className="amount-cell">{money(receipt.amount)}</td>
                             <td>{receipt.allocations.length ? receipt.allocations.map((allocation) => <small key={`${receipt.receiptId}-${allocation.allocationType}`}>{allocation.allocationType.replaceAll("_", " ")}: {money(allocation.amount)}</small>) : "—"}</td>
                             <td><span className={`status-badge ${receipt.status}`}>{receipt.status}</span>{receipt.reversalReason && <small>{receipt.reversalReason}</small>}</td>
-                            <td>{receipt.status === "posted" ? <button type="button" className="table-action-button" onClick={() => { setReversingReceipt(receipt); setReversalReason(""); }}>Reverse</button> : "—"}</td>
+                            <td>{receipt.status === "posted" && canReverse ? <button type="button" className="table-action-button" onClick={() => { setReversingReceipt(receipt); setReversalReason(""); }}>Reverse</button> : "—"}</td>
                         </tr>)}</tbody>
                     </table>
                     {!receipts.length && <div className="empty-state">No matching member-payment receipts found.</div>}
                 </div>
             </section>
 
-            {reversingReceipt && <form className="dashboard-panel loan-disbursement-form" onSubmit={reverseReceipt}>
+            {reversingReceipt && canReverse && <form className="dashboard-panel loan-disbursement-form" onSubmit={reverseReceipt}>
                 <div className="panel-header"><div><span className="section-eyebrow">Controlled reversal</span><h3>Reverse {reversingReceipt.receiptNo}</h3><p>{reversingReceipt.memberName} · {money(reversingReceipt.amount)}</p></div></div>
                 <p className="loan-form-note">This posts a reversing journal and preserves the original receipt in the audit trail. It cannot be undone from this screen.</p>
                 <label className="payment-field"><span>Mandatory reversal reason</span><textarea rows="3" required value={reversalReason} onChange={(event) => setReversalReason(event.target.value)} placeholder="Explain why this receipt must be reversed" /></label>

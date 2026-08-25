@@ -23,7 +23,8 @@ function Reports() {
     const [memberOnboardingBatches, setMemberOnboardingBatches] = useState([]);
     const [memberReviewNotes, setMemberReviewNotes] = useState({});
     const storedUser = JSON.parse(localStorage.getItem("user") || "null");
-    const canApproveHistorical = (storedUser?.roles || []).some((role) => ["Super Administrator", "Manager"].includes(role));
+    const canApproveHistorical = (storedUser?.roles || []).some((role) => ["Super Administrator", "Manager", "Financial Secretary"].includes(role));
+    const canManageHistoricalBalances = (storedUser?.roles || []).some((role) => ["Super Administrator", "Financial Secretary"].includes(role));
 
     useEffect(() => {
         Promise.all([api.get("/members"), api.get("/periods")])
@@ -42,7 +43,7 @@ function Reports() {
         .then(({ data }) => setMemberOnboardingBatches(data.data || []));
 
     useEffect(() => {
-        loadHistoricalBatches().catch(() => { /* migration may not yet be installed */ });
+        if (canManageHistoricalBalances) loadHistoricalBatches().catch(() => { /* migration may not yet be installed */ });
         loadMemberOnboardingBatches().catch(() => { /* migration may not yet be installed */ });
     }, []);
 
@@ -201,7 +202,7 @@ function Reports() {
             <div className="dashboard-panel report-card"><span className="section-eyebrow">Loan compliance</span><h3>Salary-Statement Pipeline</h3><p>Normal-loan applications grouped by missing statements, pending or outdated review, clearance, and compliance blocks.</p><button className="primary-button" disabled={working} onClick={() => loadJson("Normal-loan salary-statement compliance", "/loans/applications")}>Generate compliance report</button></div>
             <div className="dashboard-panel report-card"><span className="section-eyebrow">External business</span><h3>Portfolio Report</h3><p>Customer transactions, selling values, repayments, outstanding exposure, maturity dates, and conduct risk.</p><button className="primary-button" disabled={working || !externalAsOf} onClick={() => loadJson(`External business portfolio as at ${externalAsOf}`, `/external-business/reports/portfolio?asOf=${externalAsOf}`, "external_portfolio")}>Generate portfolio</button></div>
             <div className="dashboard-panel report-card"><span className="section-eyebrow">Recovery</span><h3>External Arrears</h3><p>Customers with past-due installments, overdue amounts, outstanding exposure, and conduct-review evidence.</p><button className="primary-button" disabled={working || !externalAsOf} onClick={() => loadJson(`External business arrears as at ${externalAsOf}`, `/external-business/reports/portfolio?asOf=${externalAsOf}`, "external_arrears")}>Generate arrears</button></div>
-            <div className="dashboard-panel report-card"><span className="section-eyebrow">Historical migration</span><h3>Workbook Import & Reconciliation</h3><p>Preview legacy MAB and cashbook sheets, normalize cooperative allocations, and identify row-total exceptions before any posting.</p><label className="primary-button" style={{ display: "inline-flex", cursor: working ? "not-allowed" : "pointer" }}>Select workbook<input hidden type="file" accept=".xlsx,.xls" disabled={working} onChange={previewHistoricalWorkbook} /></label></div>
+            {canManageHistoricalBalances && <div className="dashboard-panel report-card"><span className="section-eyebrow">Historical migration</span><h3>Workbook Import & Reconciliation</h3><p>Restricted to the Financial Secretary and Super Administrator. Preview legacy MAB and cashbook sheets and reconcile balances before controlled posting.</p><label className="primary-button" style={{ display: "inline-flex", cursor: working ? "not-allowed" : "pointer" }}>Select workbook<input hidden type="file" accept=".xlsx,.xls" disabled={working} onChange={previewHistoricalWorkbook} /></label></div>}
             <div className="dashboard-panel report-card"><span className="section-eyebrow">Member onboarding</span><h3>Existing-Member Import</h3><p>Collect one current-information record per member: identity, contact, employment, branch, rank, salary, and next of kin. Financial and transaction history must come separately from official personal ledgers and accounting books.</p><div className="report-actions"><button type="button" className="table-action-button" disabled={working} onClick={downloadMemberTemplate}>Download template</button><label className="primary-button" style={{ display: "inline-flex", cursor: working ? "not-allowed" : "pointer" }}>Preview completed template<input hidden type="file" accept=".xlsx" disabled={working} onChange={previewMemberImport} /></label></div></div>
         </div>
 

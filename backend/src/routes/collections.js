@@ -3454,8 +3454,7 @@ router.post(
     authenticateToken,
     requireRole(
         "Super Administrator",
-        "Manager",
-        "Accountant"
+        "Financial Secretary"
     ),
     async (req, res) => {
 

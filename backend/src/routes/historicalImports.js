@@ -7,7 +7,7 @@ const { authenticateToken, requireRole } = require("../middleware/auth");
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
-const allowedRoles = requireRole("Super Administrator", "Manager", "Accountant");
+const allowedRoles = requireRole("Super Administrator", "Financial Secretary");
 const CBN_CHARGE_POLICY = {
     scope: "historical_reconciliation_only",
     thresholdRule: "Legacy receiver-side NGN 50 charge on transfers above NGN 10,000",
@@ -394,7 +394,7 @@ router.patch("/batches/:batchId/rows/:rowId", authenticateToken, allowedRoles, a
     }
 });
 
-router.post("/batches/:batchId/approve", authenticateToken, requireRole("Super Administrator", "Manager"), async (req, res) => {
+router.post("/batches/:batchId/approve", authenticateToken, allowedRoles, async (req, res) => {
     try {
         const [result] = await pool.query(`
             UPDATE historical_import_batches

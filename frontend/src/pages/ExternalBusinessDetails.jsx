@@ -24,7 +24,7 @@ function ExternalBusinessDetails() {
     const canApprove = roles.some((role) => ["Super Administrator", "Manager"].includes(role));
     const canActivate = roles.some((role) => ["Super Administrator", "Manager", "Accountant"].includes(role));
     const canCollect = roles.some((role) => ["Super Administrator", "Manager", "Accountant", "Cashier"].includes(role));
-    const canReverse = roles.some((role) => ["Super Administrator", "Manager", "Accountant"].includes(role));
+    const canReverse = roles.some((role) => ["Super Administrator", "Financial Secretary"].includes(role));
 
     const load = () => Promise.all([
         api.get(`/external-business/${businessId}`),
