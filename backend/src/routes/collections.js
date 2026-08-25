@@ -1,5 +1,6 @@
 const express = require("express");
 const pool = require("../db");
+const { ensureMemberObligations } = require("../services/memberObligations");
 
 const {
     authenticateToken,
@@ -198,6 +199,12 @@ const postMemberPayment = async (req, res) => {
                         "Only active members may make this payment."
                 });
             }
+
+            await ensureMemberObligations(connection, {
+                memberId,
+                effectiveDate: paymentDate,
+                userId: req.user.userId
+            });
 
             /*
             |--------------------------------------------------------------------------

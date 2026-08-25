@@ -3,6 +3,7 @@ const multer = require("multer");
 const XLSX = require("xlsx");
 const crypto = require("crypto");
 const pool = require("../db");
+const { ensureMemberObligations } = require("../services/memberObligations");
 
 const {
     authenticateToken,
@@ -131,6 +132,7 @@ router.post(
             const {
                 branchId,
                 membershipNo,
+                serviceNumber,
                 firstName,
                 middleName,
                 lastName,
@@ -138,26 +140,63 @@ router.post(
                 email,
                 gender,
                 dateOfBirth,
+                dateOfFirstAppointment,
                 address,
-                occupation,
-                employer,
-                joinedDate
+                command,
+                joinedDate,
+                rankId,
+                actualMonthlySalary,
+                nextOfKinName,
+                nextOfKinRelationship,
+                nextOfKinPhone,
+                nextOfKinEmail,
+                nextOfKinAddress
             } = req.body;
 
             if (
                 !membershipNo ||
+                !serviceNumber ||
                 !firstName ||
                 !lastName ||
                 !phone ||
-                !joinedDate
+                !email ||
+                !gender ||
+                !dateOfBirth ||
+                !joinedDate ||
+                !dateOfFirstAppointment ||
+                !command ||
+                !address ||
+                !rankId ||
+                !actualMonthlySalary ||
+                !nextOfKinName ||
+                !nextOfKinRelationship ||
+                !nextOfKinPhone ||
+                !nextOfKinEmail ||
+                !nextOfKinAddress
             ) {
                 await connection.rollback();
 
                 return res.status(400).json({
                     success: false,
                     message:
-                        "Membership number, first name, last name, phone and joined date are required."
+                        "Complete all required membership, service, rank, salary and next-of-kin fields."
                 });
+            }
+
+            const salary = Number(actualMonthlySalary);
+            const selectedRankId = Number(rankId);
+            if (!Number.isInteger(selectedRankId) || selectedRankId <= 0 || !Number.isFinite(salary) || salary <= 0) {
+                await connection.rollback();
+                return res.status(400).json({ success: false, message: "Select a valid rank and enter an actual monthly salary greater than zero." });
+            }
+
+            const [rankRows] = await connection.query(
+                "SELECT rank_id FROM nis_ranks WHERE rank_id = ? LIMIT 1",
+                [selectedRankId]
+            );
+            if (!rankRows.length) {
+                await connection.rollback();
+                return res.status(400).json({ success: false, message: "Selected NIS rank was not found." });
             }
 
             const [memberResult] = await connection.query(
@@ -166,6 +205,7 @@ router.post(
                 (
                     branch_id,
                     membership_no,
+                    service_number,
                     first_name,
                     middle_name,
                     last_name,
@@ -173,20 +213,28 @@ router.post(
                     email,
                     gender,
                     date_of_birth,
+                    first_appointment_date,
                     address,
-                    occupation,
-                    employer,
+                    command_name,
                     joined_date,
+                    rank_id,
+                    actual_monthly_salary,
+                    next_of_kin_name,
+                    next_of_kin_relationship,
+                    next_of_kin_phone,
+                    next_of_kin_email,
+                    next_of_kin_address,
                     status
                 )
                 VALUES
                 (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active'
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active'
                 )
                 `,
                 [
                     branchId || null,
                     membershipNo,
+                    serviceNumber,
                     firstName,
                     middleName || null,
                     lastName,
@@ -194,10 +242,17 @@ router.post(
                     email || null,
                     gender || null,
                     dateOfBirth || null,
+                    dateOfFirstAppointment,
                     address || null,
-                    occupation || null,
-                    employer || null,
-                    joinedDate
+                    command,
+                    joinedDate,
+                    selectedRankId,
+                    salary,
+                    nextOfKinName,
+                    nextOfKinRelationship,
+                    nextOfKinPhone,
+                    nextOfKinEmail || null,
+                    nextOfKinAddress
                 ]
             );
 
@@ -246,12 +301,18 @@ router.post(
                 );
             }
 
+            await ensureMemberObligations(connection, {
+                memberId,
+                effectiveDate: joinedDate,
+                userId: req.user.userId
+            });
+
             await connection.commit();
 
             return res.status(201).json({
                 success: true,
                 message:
-                    "Member registered and default accounts created successfully.",
+                    "Member registered with default accounts and compulsory obligations successfully.",
                 memberId
             });
 
@@ -501,7 +562,8 @@ router.get(
     requireRole(
         "Super Administrator",
         "Manager",
-        "Accountant"
+        "Accountant",
+        "Member Officer"
     ),
     async (req, res) => {
 

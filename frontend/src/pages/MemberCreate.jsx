@@ -1,151 +1,111 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import api from "../api/api";
 import DashboardLayout from "../layouts/DashboardLayout";
 
 const today = new Date().toISOString().slice(0, 10);
-
 const initialForm = {
-    membershipNo: "",
-    firstName: "",
-    middleName: "",
-    lastName: "",
-    phone: "",
-    email: "",
-    gender: "",
-    dateOfBirth: "",
-    address: "",
-    occupation: "",
-    employer: "",
-    joinedDate: today,
+    membershipNo: "", serviceNumber: "", firstName: "", middleName: "", lastName: "",
+    phone: "", email: "", gender: "", dateOfBirth: "", dateOfFirstAppointment: "",
+    joinedDate: today, command: "", address: "", rankId: "", actualMonthlySalary: "",
+    nextOfKinName: "", nextOfKinRelationship: "", nextOfKinPhone: "",
+    nextOfKinEmail: "", nextOfKinAddress: "",
 };
 
 function MemberCreate() {
     const navigate = useNavigate();
     const [form, setForm] = useState(initialForm);
+    const [ranks, setRanks] = useState([]);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
 
-    const update = (event) => {
-        const { name, value } = event.target;
-        setForm((current) => ({ ...current, [name]: value }));
-    };
+    useEffect(() => {
+        api.get("/members/options/ranks")
+            .then(({ data }) => setRanks(data.ranks || []))
+            .catch((requestError) => setError(requestError.response?.data?.message || "Unable to load ranks."));
+    }, []);
+
+    const update = ({ target: { name, value } }) => setForm((current) => ({ ...current, [name]: value }));
 
     const submit = async (event) => {
         event.preventDefault();
         setError("");
         setSubmitting(true);
-
         try {
-            const { data } = await api.post("/members", {
-                ...form,
-                membershipNo: form.membershipNo.trim(),
-                firstName: form.firstName.trim(),
-                middleName: form.middleName.trim() || null,
-                lastName: form.lastName.trim(),
-                phone: form.phone.trim(),
-                email: form.email.trim() || null,
-                dateOfBirth: form.dateOfBirth || null,
-                address: form.address.trim() || null,
-                occupation: form.occupation.trim() || null,
-                employer: form.employer.trim() || null,
-            });
-
+            const payload = Object.fromEntries(Object.entries(form).map(([key, value]) => [key, typeof value === "string" ? value.trim() : value]));
+            payload.middleName ||= null;
+            payload.email ||= null;
+            payload.dateOfBirth ||= null;
+            payload.nextOfKinEmail ||= null;
+            payload.rankId = Number(payload.rankId);
+            payload.actualMonthlySalary = Number(payload.actualMonthlySalary);
+            const { data } = await api.post("/members", payload);
             navigate(`/members/${data.memberId}`);
         } catch (requestError) {
-            setError(
-                requestError.response?.data?.message ||
-                requestError.message ||
-                "Unable to register member."
-            );
+            setError(requestError.response?.data?.message || requestError.message || "Unable to register member.");
         } finally {
             setSubmitting(false);
         }
     };
 
+    const field = (label, name, options = {}) => (
+        <label className={`payment-field ${options.full ? "loan-field-full" : ""}`}>
+            <span>{label}{options.required !== false ? " *" : ""}</span>
+            {options.textarea ? (
+                <textarea name={name} rows="3" required={options.required !== false} value={form[name]} onChange={update} />
+            ) : (
+                <input name={name} type={options.type || "text"} required={options.required !== false}
+                    min={options.min} step={options.step} value={form[name]} onChange={update} />
+            )}
+        </label>
+    );
+
     return (
         <DashboardLayout>
             <div className="page-header">
-                <div>
-                    <span className="section-eyebrow">Membership</span>
-                    <h2>Register New Member</h2>
-                    <p>Create the member profile and the three standard savings accounts.</p>
-                </div>
+                <div><span className="section-eyebrow">Membership</span><h2>Register New Member</h2><p>Create the personal, service and next-of-kin record.</p></div>
                 <button type="button" className="back-button" onClick={() => navigate("/members")}>← Back to Members</button>
             </div>
 
             <form className="dashboard-panel" onSubmit={submit}>
-                <div className="panel-header">
-                    <div>
-                        <span className="section-eyebrow">Personal details</span>
-                        <h3>Member information</h3>
-                    </div>
-                </div>
-
                 {error && <div className="dashboard-error" role="alert"><p>{error}</p></div>}
 
+                <div className="panel-header"><div><span className="section-eyebrow">Identity</span><h3>Membership and personal details</h3></div></div>
                 <div className="form-grid">
-                    <label className="payment-field">
-                        <span>Membership number *</span>
-                        <input name="membershipNo" required value={form.membershipNo} onChange={update} placeholder="e.g. COOP-0046" />
-                    </label>
-                    <label className="payment-field">
-                        <span>Joined date *</span>
-                        <input name="joinedDate" type="date" required value={form.joinedDate} onChange={update} />
-                    </label>
-                    <label className="payment-field">
-                        <span>First name *</span>
-                        <input name="firstName" required value={form.firstName} onChange={update} />
-                    </label>
-                    <label className="payment-field">
-                        <span>Middle name</span>
-                        <input name="middleName" value={form.middleName} onChange={update} />
-                    </label>
-                    <label className="payment-field">
-                        <span>Surname *</span>
-                        <input name="lastName" required value={form.lastName} onChange={update} />
-                    </label>
-                    <label className="payment-field">
-                        <span>Phone number *</span>
-                        <input name="phone" type="tel" required value={form.phone} onChange={update} />
-                    </label>
-                    <label className="payment-field">
-                        <span>Email</span>
-                        <input name="email" type="email" value={form.email} onChange={update} />
-                    </label>
-                    <label className="payment-field">
-                        <span>Gender</span>
-                        <select name="gender" value={form.gender} onChange={update}>
-                            <option value="">Not specified</option>
-                            <option value="male">Male</option>
-                            <option value="female">Female</option>
-                            <option value="other">Other</option>
-                        </select>
-                    </label>
-                    <label className="payment-field">
-                        <span>Date of birth</span>
-                        <input name="dateOfBirth" type="date" value={form.dateOfBirth} onChange={update} />
-                    </label>
-                    <label className="payment-field">
-                        <span>Occupation</span>
-                        <input name="occupation" value={form.occupation} onChange={update} />
-                    </label>
-                    <label className="payment-field">
-                        <span>Employer (optional)</span>
-                        <input name="employer" value={form.employer} onChange={update} />
-                    </label>
-                    <label className="payment-field loan-field-full">
-                        <span>Residential address</span>
-                        <textarea name="address" rows="3" value={form.address} onChange={update} />
-                    </label>
+                    {field("Membership Number", "membershipNo")}
+                    {field("Service Number", "serviceNumber")}
+                    {field("First Name", "firstName")}
+                    {field("Middle Name", "middleName", { required: false })}
+                    {field("Last Name", "lastName")}
+                    {field("Phone Number (WhatsApp)", "phone", { type: "tel" })}
+                    {field("Email Address", "email", { type: "email" })}
+                    <label className="payment-field"><span>Gender *</span><select name="gender" required value={form.gender} onChange={update}><option value="">Select gender</option><option value="male">Male</option><option value="female">Female</option></select></label>
+                    {field("Date of Birth", "dateOfBirth", { type: "date" })}
+                    {field("Date of First Appointment", "dateOfFirstAppointment", { type: "date" })}
+                    {field("Date Joined Cooperative", "joinedDate", { type: "date" })}
+                    {field("Command", "command")}
+                    {field("Residential Address", "address", { textarea: true, full: true })}
+                </div>
+
+                <div className="panel-header"><div><span className="section-eyebrow">Service configuration</span><h3>Rank and salary</h3></div></div>
+                <div className="form-grid">
+                    <label className="payment-field"><span>Rank *</span><select name="rankId" required value={form.rankId} onChange={update}><option value="">Select rank</option>{ranks.map((rank) => <option key={rank.rankId} value={rank.rankId}>{rank.rankCode} · {rank.rankName}</option>)}</select></label>
+                    {field("Actual Monthly Salary", "actualMonthlySalary", { type: "number", min: "1", step: "0.01" })}
+                </div>
+
+                <div className="panel-header"><div><span className="section-eyebrow">Emergency contact</span><h3>Next of kin</h3></div></div>
+                <div className="form-grid">
+                    {field("Next of Kin Name", "nextOfKinName")}
+                    {field("Relationship with Next of Kin", "nextOfKinRelationship")}
+                    {field("Phone Number of Next of Kin", "nextOfKinPhone", { type: "tel" })}
+                    {field("Email Address of Next of Kin", "nextOfKinEmail", { type: "email" })}
+                    {field("Address of Next of Kin", "nextOfKinAddress", { textarea: true, full: true })}
                 </div>
 
                 <div className="payment-form-actions">
                     <button type="button" className="table-action-button" onClick={() => navigate("/members")} disabled={submitting}>Cancel</button>
-                    <button type="submit" className="primary-button large" disabled={submitting}>
-                        {submitting ? "Registering..." : "Register Member"}
-                    </button>
+                    <button type="submit" className="primary-button large" disabled={submitting}>{submitting ? "Registering..." : "Register Member"}</button>
                 </div>
             </form>
         </DashboardLayout>
