@@ -4,7 +4,7 @@ const XLSX = require("xlsx");
 const crypto = require("crypto");
 const pool = require("../db");
 const { ensureMemberObligations } = require("../services/memberObligations");
-const { generateMembershipNumber, previewHarmonization } = require("../services/membershipNumbers");
+const { formatMembershipNumber, generateMembershipNumber, previewHarmonization } = require("../services/membershipNumbers");
 
 const {
     authenticateToken,
@@ -676,7 +676,7 @@ router.get(
 
 const memberRecordViewRoles = [
     "Super Administrator", "Manager", "Member Officer",
-    "General Secretary", "Assistant General Secretary"
+    "General Secretary", "Assistant General Secretary", "Financial Secretary"
 ];
 const memberRecordEditRoles = [
     "Super Administrator", "Manager", "Member Officer", "General Secretary"
@@ -713,6 +713,7 @@ router.get(
             return res.json({
                 success: true,
                 canEdit: (req.user.roles || []).some((role) => memberRecordEditRoles.includes(role)),
+                canEditJoiningDate: (req.user.roles || []).some((role) => ["Super Administrator", "Financial Secretary"].includes(role)),
                 member: {
                     memberId: member.member_id, membershipNo: member.membership_no,
                     serviceNumber: member.service_number, firstName: member.first_name,
@@ -809,6 +810,48 @@ router.get("/:memberId/profile/photo", authenticateToken, requireRole(...memberR
     } catch (error) {
         return res.status(500).json({ success: false, message: "Unable to retrieve the profile photo." });
     }
+});
+
+router.patch("/:memberId/joining-date", authenticateToken, requireRole("Super Administrator", "Financial Secretary"), async (req, res) => {
+    const memberId = Number(req.params.memberId);
+    const joinedDate = String(req.body.joinedDate || "").trim();
+    if (!Number.isInteger(memberId) || memberId <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(joinedDate)) {
+        return res.status(400).json({ success: false, message: "A valid member and Date Joined Cooperative are required." });
+    }
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [rows] = await connection.query("SELECT member_id, membership_no, joined_date FROM members WHERE member_id = ? FOR UPDATE", [memberId]);
+        if (!rows.length) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Member not found." });
+        }
+        const currentMembershipNo = rows[0].membership_no;
+        const serialMatch = String(currentMembershipNo || "").match(/(\d+)$/);
+        if (!serialMatch || Number(serialMatch[1]) < 1 || Number(serialMatch[1]) > 9999) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "This member number has no valid serial. Run and review number harmonization first." });
+        }
+        const proposedMembershipNo = formatMembershipNumber(joinedDate, Number(serialMatch[1]));
+        const [duplicates] = await connection.query("SELECT member_id FROM members WHERE membership_no = ? AND member_id <> ? LIMIT 1", [proposedMembershipNo, memberId]);
+        if (duplicates.length) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "The resulting membership number is already assigned to another member." });
+        }
+        if (proposedMembershipNo !== currentMembershipNo) {
+            await connection.query("INSERT IGNORE INTO member_membership_aliases (member_id, membership_no_alias) VALUES (?, ?)", [memberId, currentMembershipNo]);
+            await connection.query(`UPDATE member_accounts SET account_no = CONCAT(?, SUBSTRING(account_no, CHAR_LENGTH(?) + 1)) WHERE member_id = ? AND account_no LIKE CONCAT(?, '%')`, [proposedMembershipNo, currentMembershipNo, memberId, currentMembershipNo]);
+            await connection.query("UPDATE member_portal_accounts SET username = ? WHERE member_id = ?", [proposedMembershipNo, memberId]);
+        }
+        await connection.query("UPDATE members SET joined_date = ?, membership_no = ? WHERE member_id = ?", [joinedDate, proposedMembershipNo, memberId]);
+        await connection.query("INSERT INTO member_profile_change_log (member_id, changed_by, changed_fields) VALUES (?, ?, ?)", [memberId, req.user.userId, JSON.stringify(["joinedDate", "membershipNo"])]);
+        await connection.commit();
+        return res.json({ success: true, membershipNo: proposedMembershipNo, joinedDate, message: "Date joined and linked membership identifiers updated successfully." });
+    } catch (error) {
+        await connection.rollback();
+        console.error("Joining date update error:", error);
+        return res.status(500).json({ success: false, message: error.message || "Unable to update the joining date." });
+    } finally { connection.release(); }
 });
 
 router.post("/numbering-harmonization/apply", authenticateToken, requireRole("Super Administrator"), async (req, res) => {
