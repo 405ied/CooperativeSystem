@@ -51,6 +51,12 @@ function MemberDetails() {
     const [eligibilityMessage, setEligibilityMessage] =
         useState("");
 
+    const [profile, setProfile] = useState(null);
+    const [profileForm, setProfileForm] = useState(null);
+    const [editingProfile, setEditingProfile] = useState(false);
+    const [savingProfile, setSavingProfile] = useState(false);
+    const [profileMessage, setProfileMessage] = useState("");
+
 
     const money =
         (value) =>
@@ -93,6 +99,15 @@ function MemberDetails() {
                 setHistory(
                     response.data.history
                 );
+
+                try {
+                    const profileResponse = await api.get(`/members/${memberId}/profile`);
+                    setProfile(profileResponse.data);
+                    setProfileForm(profileResponse.data.member);
+                } catch (profileError) {
+                    if (profileError.response?.status !== 403) throw profileError;
+                    setProfile(null);
+                }
 
             } catch (error) {
 
@@ -214,6 +229,28 @@ const saveEligibility =
         } finally {
 
             setSavingEligibility(false);
+        }
+    };
+
+    const updateProfileField = ({ target: { name, value } }) =>
+        setProfileForm((current) => ({ ...current, [name]: value }));
+
+    const saveProfile = async (event) => {
+        event.preventDefault();
+        setSavingProfile(true);
+        setProfileMessage("");
+        try {
+            const { data } = await api.patch(`/members/${memberId}/profile`, profileForm);
+            setProfileMessage(data.message);
+            const refreshed = await api.get(`/members/${memberId}/profile`);
+            setProfile(refreshed.data);
+            setProfileForm(refreshed.data.member);
+            setEditingProfile(false);
+            await loadMember();
+        } catch (requestError) {
+            setProfileMessage(requestError.response?.data?.message || "Unable to update the member record.");
+        } finally {
+            setSavingProfile(false);
         }
     };
 
@@ -393,6 +430,72 @@ const saveEligibility =
     </div>
 
 </div>
+
+{profile && !editingProfile && (
+    <div className="dashboard-panel">
+        <div className="panel-header">
+            <div><span className="section-eyebrow">Official membership record</span><h3>Personal and contact information</h3></div>
+            {profile.canEdit && <button type="button" className="table-action-button" onClick={() => setEditingProfile(true)}>Edit Member Information</button>}
+        </div>
+        {profileMessage && <div className="form-alert">{profileMessage}</div>}
+        <div className="business-price-grid">
+            <div><span>Membership Number</span><strong>{profile.member.membershipNo}</strong></div>
+            <div><span>Service Number</span><strong>{profile.member.serviceNumber || "—"}</strong></div>
+            <div><span>Phone / WhatsApp</span><strong>{profile.member.phone || "—"}</strong></div>
+            <div><span>Email</span><strong>{profile.member.email || "—"}</strong></div>
+            <div><span>Gender</span><strong>{profile.member.gender || "—"}</strong></div>
+            <div><span>Date of Birth</span><strong>{profile.member.dateOfBirth || "—"}</strong></div>
+            <div><span>First Appointment</span><strong>{profile.member.dateOfFirstAppointment || "—"}</strong></div>
+            <div><span>Joined Cooperative</span><strong>{profile.member.joinedDate || "—"}</strong></div>
+            <div><span>Command</span><strong>{profile.member.command || "—"}</strong></div>
+            <div><span>Residential Address</span><strong>{profile.member.address || "—"}</strong></div>
+        </div>
+        <div className="panel-header"><div><span className="section-eyebrow">Emergency contact</span><h3>Next of kin</h3></div></div>
+        <div className="business-price-grid">
+            <div><span>Name</span><strong>{profile.member.nextOfKinName || "—"}</strong></div>
+            <div><span>Relationship</span><strong>{profile.member.nextOfKinRelationship || "—"}</strong></div>
+            <div><span>Phone</span><strong>{profile.member.nextOfKinPhone || "—"}</strong></div>
+            <div><span>Email</span><strong>{profile.member.nextOfKinEmail || "—"}</strong></div>
+            <div><span>Address</span><strong>{profile.member.nextOfKinAddress || "—"}</strong></div>
+        </div>
+    </div>
+)}
+
+{profile && editingProfile && profileForm && (
+    <form className="dashboard-panel" onSubmit={saveProfile}>
+        <div className="panel-header">
+            <div><span className="section-eyebrow">Membership records</span><h3>Edit Member Information</h3><p>The membership number and financial balances cannot be changed here.</p></div>
+        </div>
+        {profileMessage && <div className="form-alert">{profileMessage}</div>}
+        <div className="form-grid">
+            <label className="payment-field"><span>Membership Number</span><input value={profileForm.membershipNo || ""} disabled /></label>
+            <label className="payment-field"><span>Service Number *</span><input name="serviceNumber" required value={profileForm.serviceNumber || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>First Name *</span><input name="firstName" required value={profileForm.firstName || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Middle Name</span><input name="middleName" value={profileForm.middleName || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Last Name *</span><input name="lastName" required value={profileForm.lastName || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Phone / WhatsApp *</span><input name="phone" type="tel" required value={profileForm.phone || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Email</span><input name="email" type="email" value={profileForm.email || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Gender *</span><select name="gender" required value={profileForm.gender || ""} onChange={updateProfileField}><option value="">Select gender</option><option value="male">Male</option><option value="female">Female</option></select></label>
+            <label className="payment-field"><span>Date of Birth *</span><input name="dateOfBirth" type="date" required value={profileForm.dateOfBirth || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Date of First Appointment *</span><input name="dateOfFirstAppointment" type="date" required value={profileForm.dateOfFirstAppointment || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Date Joined Cooperative</span><input name="joinedDate" type="date" value={profileForm.joinedDate || ""} disabled /><small>Locked because it determines the membership-number year.</small></label>
+            <label className="payment-field"><span>Command *</span><input name="command" required value={profileForm.command || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field loan-field-full"><span>Residential Address *</span><textarea name="address" rows="3" required value={profileForm.address || ""} onChange={updateProfileField} /></label>
+        </div>
+        <div className="panel-header"><div><span className="section-eyebrow">Emergency contact</span><h3>Next of kin</h3></div></div>
+        <div className="form-grid">
+            <label className="payment-field"><span>Name *</span><input name="nextOfKinName" required value={profileForm.nextOfKinName || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Relationship *</span><input name="nextOfKinRelationship" required value={profileForm.nextOfKinRelationship || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Phone *</span><input name="nextOfKinPhone" type="tel" required value={profileForm.nextOfKinPhone || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field"><span>Email</span><input name="nextOfKinEmail" type="email" value={profileForm.nextOfKinEmail || ""} onChange={updateProfileField} /></label>
+            <label className="payment-field loan-field-full"><span>Address *</span><textarea name="nextOfKinAddress" rows="3" required value={profileForm.nextOfKinAddress || ""} onChange={updateProfileField} /></label>
+        </div>
+        <div className="payment-form-actions">
+            <button type="button" className="table-action-button" disabled={savingProfile} onClick={() => { setProfileForm(profile.member); setEditingProfile(false); setProfileMessage(""); }}>Cancel</button>
+            <button type="submit" className="primary-button" disabled={savingProfile}>{savingProfile ? "Saving..." : "Save Member Information"}</button>
+        </div>
+    </form>
+)}
 
 
 {eligibilityMessage && (

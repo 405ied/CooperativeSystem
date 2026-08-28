@@ -6,7 +6,7 @@ import DashboardLayout from "../layouts/DashboardLayout";
 
 const today = new Date().toISOString().slice(0, 10);
 const initialForm = {
-    membershipNo: "", serviceNumber: "", firstName: "", middleName: "", lastName: "",
+    serviceNumber: "", firstName: "", middleName: "", lastName: "",
     phone: "", email: "", gender: "", dateOfBirth: "", dateOfFirstAppointment: "",
     joinedDate: today, command: "", address: "", rankId: "", actualMonthlySalary: "",
     nextOfKinName: "", nextOfKinRelationship: "", nextOfKinPhone: "",
@@ -19,6 +19,7 @@ function MemberCreate() {
     const [ranks, setRanks] = useState([]);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
+    const joinedYear = /^\d{4}-/.test(form.joinedDate) ? form.joinedDate.slice(2, 4) : "YY";
 
     useEffect(() => {
         api.get("/members/options/ranks")
@@ -73,7 +74,11 @@ function MemberCreate() {
 
                 <div className="panel-header"><div><span className="section-eyebrow">Identity</span><h3>Membership and personal details</h3></div></div>
                 <div className="form-grid">
-                    {field("Membership Number", "membershipNo")}
+                    <div className="payment-field">
+                        <span>Membership Number</span>
+                        <strong>OS/A/{joinedYear}/NNNN</strong>
+                        <small>Generated automatically from the joining year and the next continuous cooperative serial.</small>
+                    </div>
                     {field("Service Number", "serviceNumber")}
                     {field("First Name", "firstName")}
                     {field("Middle Name", "middleName", { required: false })}

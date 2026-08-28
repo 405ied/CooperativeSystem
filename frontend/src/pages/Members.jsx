@@ -47,6 +47,12 @@ function Members() {
     const [eligibilityMessage, setEligibilityMessage] =
         useState("");
 
+    const [numberingPreview, setNumberingPreview] =
+        useState(null);
+
+    const [loadingNumberingPreview, setLoadingNumberingPreview] =
+        useState(false);
+
 
     const loadMembers =
         async () => {
@@ -224,6 +230,19 @@ function Members() {
             member.status ||
             "active";
 
+    const loadNumberingPreview = async () => {
+        setLoadingNumberingPreview(true);
+        setError("");
+        try {
+            const response = await api.get("/members/numbering-preview");
+            setNumberingPreview(response.data);
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to prepare the membership-number preview.");
+        } finally {
+            setLoadingNumberingPreview(false);
+        }
+    };
+
 
     return (
         <DashboardLayout>
@@ -287,7 +306,45 @@ function Members() {
                         Refresh
                     </button>
 
+                    <button
+                        type="button"
+                        className="table-action-button"
+                        onClick={loadNumberingPreview}
+                        disabled={loadingNumberingPreview}
+                    >
+                        {loadingNumberingPreview ? "Preparing..." : "Preview Number Harmonization"}
+                    </button>
+
                 </div>
+
+                {numberingPreview && (
+                    <div className="dashboard-panel">
+                        <div className="panel-header">
+                            <div>
+                                <span className="section-eyebrow">Preview only</span>
+                                <h3>Membership-number harmonization</h3>
+                                <p>{numberingPreview.message}</p>
+                            </div>
+                            <button type="button" className="table-action-button" onClick={() => setNumberingPreview(null)}>Close</button>
+                        </div>
+                        <p>
+                            Total: {numberingPreview.summary.total} · Ready: {numberingPreview.summary.ready} ·
+                            Unchanged: {numberingPreview.summary.unchanged} · Needs review: {numberingPreview.summary.review}
+                        </p>
+                        <div className="table-wrapper">
+                            <table className="dashboard-table">
+                                <thead><tr><th>Member</th><th>Joined</th><th>Current</th><th>Proposed</th><th>Status</th></tr></thead>
+                                <tbody>{numberingPreview.data.map((row) => (
+                                    <tr key={row.memberId}>
+                                        <td>{row.memberName}</td><td>{row.joinedDate || "Missing"}</td>
+                                        <td>{row.currentMembershipNo}</td><td>{row.proposedMembershipNo || "Review required"}</td>
+                                        <td>{row.status}{row.issues.length ? ` — ${row.issues.join(" ")}` : ""}</td>
+                                    </tr>
+                                ))}</tbody>
+                            </table>
+                        </div>
+                    </div>
+                )}
 
 
                 {loading && (

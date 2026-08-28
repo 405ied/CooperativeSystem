@@ -4,6 +4,7 @@ const XLSX = require("xlsx");
 const crypto = require("crypto");
 const pool = require("../db");
 const { ensureMemberObligations } = require("../services/memberObligations");
+const { generateMembershipNumber, previewHarmonization } = require("../services/membershipNumbers");
 
 const {
     authenticateToken,
@@ -131,7 +132,6 @@ router.post(
 
             const {
                 branchId,
-                membershipNo,
                 serviceNumber,
                 firstName,
                 middleName,
@@ -154,7 +154,6 @@ router.post(
             } = req.body;
 
             if (
-                !membershipNo ||
                 !serviceNumber ||
                 !firstName ||
                 !lastName ||
@@ -198,6 +197,8 @@ router.post(
                 await connection.rollback();
                 return res.status(400).json({ success: false, message: "Selected NIS rank was not found." });
             }
+
+            const { membershipNo } = await generateMembershipNumber(connection, joinedDate);
 
             const [memberResult] = await connection.query(
                 `
@@ -313,7 +314,8 @@ router.post(
                 success: true,
                 message:
                     "Member registered with default accounts and compulsory obligations successfully.",
-                memberId
+                memberId,
+                membershipNo
             });
 
         } catch (error) {
@@ -338,6 +340,37 @@ router.post(
 
         } finally {
             connection.release();
+        }
+    }
+);
+
+router.get(
+    "/numbering-preview",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager", "Member Officer"),
+    async (req, res) => {
+        try {
+            const [members] = await pool.query(`
+                SELECT member_id, membership_no, first_name, middle_name, last_name, joined_date
+                FROM members
+                ORDER BY member_id
+            `);
+            const data = previewHarmonization(members);
+            return res.json({
+                success: true,
+                summary: {
+                    total: data.length,
+                    ready: data.filter((row) => row.status === "ready").length,
+                    unchanged: data.filter((row) => row.status === "unchanged").length,
+                    review: data.filter((row) => row.status === "review").length
+                },
+                data,
+                applied: false,
+                message: "Preview only. No existing membership numbers or logins were changed."
+            });
+        } catch (error) {
+            console.error("Membership numbering preview error:", error);
+            return res.status(500).json({ success: false, message: "Unable to prepare the membership-number preview." });
         }
     }
 );
@@ -635,6 +668,138 @@ router.get(
         }
     }
 );
+/*
+|--------------------------------------------------------------------------
+| MEMBER RECORD PROFILE
+|--------------------------------------------------------------------------
+*/
+
+const memberRecordViewRoles = [
+    "Super Administrator", "Manager", "Member Officer",
+    "General Secretary", "Assistant General Secretary"
+];
+const memberRecordEditRoles = [
+    "Super Administrator", "Manager", "Member Officer", "General Secretary"
+];
+
+router.get(
+    "/:memberId/profile",
+    authenticateToken,
+    requireRole(...memberRecordViewRoles),
+    async (req, res) => {
+        try {
+            const memberId = Number(req.params.memberId);
+            if (!Number.isInteger(memberId) || memberId <= 0) {
+                return res.status(400).json({ success: false, message: "A valid member ID is required." });
+            }
+            const [rows] = await pool.query(`
+                SELECT m.member_id, m.membership_no, m.service_number,
+                       m.first_name, m.middle_name, m.last_name, m.phone, m.email,
+                       m.gender, m.date_of_birth, m.first_appointment_date,
+                       m.joined_date, m.command_name, m.address, m.status,
+                       m.rank_id, m.actual_monthly_salary,
+                       m.next_of_kin_name, m.next_of_kin_relationship,
+                       m.next_of_kin_phone, m.next_of_kin_email, m.next_of_kin_address,
+                       r.rank_code, r.rank_name, b.branch_id, b.branch_code, b.branch_name
+                FROM members m
+                LEFT JOIN nis_ranks r ON r.rank_id = m.rank_id
+                LEFT JOIN branches b ON b.branch_id = m.branch_id
+                WHERE m.member_id = ?
+                LIMIT 1
+            `, [memberId]);
+            if (!rows.length) return res.status(404).json({ success: false, message: "Member not found." });
+            const member = rows[0];
+            const dateValue = (value) => value instanceof Date ? value.toISOString().slice(0, 10) : value;
+            return res.json({
+                success: true,
+                canEdit: (req.user.roles || []).some((role) => memberRecordEditRoles.includes(role)),
+                member: {
+                    memberId: member.member_id, membershipNo: member.membership_no,
+                    serviceNumber: member.service_number, firstName: member.first_name,
+                    middleName: member.middle_name, lastName: member.last_name,
+                    phone: member.phone, email: member.email, gender: member.gender,
+                    dateOfBirth: dateValue(member.date_of_birth),
+                    dateOfFirstAppointment: dateValue(member.first_appointment_date),
+                    joinedDate: dateValue(member.joined_date), command: member.command_name,
+                    address: member.address, status: member.status,
+                    rankId: member.rank_id, rankCode: member.rank_code, rankName: member.rank_name,
+                    actualMonthlySalary: member.actual_monthly_salary,
+                    branchId: member.branch_id, branchCode: member.branch_code, branchName: member.branch_name,
+                    nextOfKinName: member.next_of_kin_name,
+                    nextOfKinRelationship: member.next_of_kin_relationship,
+                    nextOfKinPhone: member.next_of_kin_phone,
+                    nextOfKinEmail: member.next_of_kin_email,
+                    nextOfKinAddress: member.next_of_kin_address
+                }
+            });
+        } catch (error) {
+            console.error("Member profile error:", error);
+            return res.status(500).json({ success: false, message: "Unable to retrieve the member record." });
+        }
+    }
+);
+
+router.patch(
+    "/:memberId/profile",
+    authenticateToken,
+    requireRole(...memberRecordEditRoles),
+    async (req, res) => {
+        let connection;
+        try {
+            const memberId = Number(req.params.memberId);
+            if (!Number.isInteger(memberId) || memberId <= 0) {
+                return res.status(400).json({ success: false, message: "A valid member ID is required." });
+            }
+            const fields = [
+                "serviceNumber", "firstName", "middleName", "lastName", "phone", "email", "gender",
+                "dateOfBirth", "dateOfFirstAppointment", "command", "address",
+                "nextOfKinName", "nextOfKinRelationship", "nextOfKinPhone", "nextOfKinEmail", "nextOfKinAddress"
+            ];
+            const data = Object.fromEntries(fields.map((field) => [field, typeof req.body[field] === "string" ? req.body[field].trim() : req.body[field]]));
+            const required = ["serviceNumber", "firstName", "lastName", "phone", "gender", "dateOfBirth", "dateOfFirstAppointment", "command", "address", "nextOfKinName", "nextOfKinRelationship", "nextOfKinPhone", "nextOfKinAddress"];
+            if (required.some((field) => !data[field])) {
+                return res.status(400).json({ success: false, message: "Complete all required personal, service and next-of-kin fields." });
+            }
+            connection = await pool.getConnection();
+            await connection.beginTransaction();
+            const [result] = await connection.query(`
+                UPDATE members SET
+                    service_number = ?, first_name = ?, middle_name = ?, last_name = ?,
+                    phone = ?, email = ?, gender = ?, date_of_birth = ?,
+                    first_appointment_date = ?, command_name = ?, address = ?,
+                    next_of_kin_name = ?, next_of_kin_relationship = ?, next_of_kin_phone = ?,
+                    next_of_kin_email = ?, next_of_kin_address = ?
+                WHERE member_id = ?
+            `, [
+                data.serviceNumber, data.firstName, data.middleName || null, data.lastName,
+                data.phone, data.email || null, data.gender, data.dateOfBirth,
+                data.dateOfFirstAppointment, data.command, data.address,
+                data.nextOfKinName, data.nextOfKinRelationship, data.nextOfKinPhone,
+                data.nextOfKinEmail || null, data.nextOfKinAddress, memberId
+            ]);
+            if (!result.affectedRows) {
+                await connection.rollback();
+                return res.status(404).json({ success: false, message: "Member not found." });
+            }
+            await connection.query(
+                "INSERT INTO member_profile_change_log (member_id, changed_by, changed_fields) VALUES (?, ?, ?)",
+                [memberId, req.user.userId, JSON.stringify(fields)]
+            );
+            await connection.commit();
+            return res.json({ success: true, message: "Member record updated successfully." });
+        } catch (error) {
+            if (connection) await connection.rollback();
+            console.error("Member profile update error:", error);
+            if (error.code === "ER_DUP_ENTRY") {
+                return res.status(409).json({ success: false, message: "The service number, phone or email is already assigned to another member." });
+            }
+            return res.status(500).json({ success: false, message: "Unable to update the member record." });
+        } finally {
+            if (connection) connection.release();
+        }
+    }
+);
+
 /*
 |--------------------------------------------------------------------------
 | UPDATE MEMBER RANK / SALARY
