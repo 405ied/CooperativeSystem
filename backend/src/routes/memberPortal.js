@@ -122,10 +122,11 @@ router.post("/login", async (req, res) => {
                    m.middle_name, m.last_name, m.status AS member_status
             FROM member_portal_accounts mpa
             JOIN members m ON m.member_id = mpa.member_id
-            WHERE mpa.username = ? OR m.membership_no = ?
+            LEFT JOIN member_membership_aliases mma ON mma.member_id = m.member_id
+            WHERE mpa.username = ? OR m.membership_no = ? OR mma.membership_no_alias = ?
             LIMIT 1
             `,
-            [username, username]
+            [username, username, username]
         );
 
         const account = rows[0];
@@ -992,9 +993,13 @@ router.post("/business/applications", authenticateMember, async (req, res) => {
 router.get("/profile/photo", authenticateMember, async (req, res) => {
     try {
         const [rows] = await pool.query(`SELECT profile_photo_file_name, profile_photo_storage_key,
-            profile_photo_mime_type FROM members WHERE member_id = ? LIMIT 1`, [req.member.memberId]);
-        if (!rows.length || !rows[0].profile_photo_storage_key) {
+            profile_photo_mime_type, profile_photo_data FROM members WHERE member_id = ? LIMIT 1`, [req.member.memberId]);
+        if (!rows.length || (!rows[0].profile_photo_data && !rows[0].profile_photo_storage_key)) {
             return res.status(404).json({ success: false, message: "Profile photo not found." });
+        }
+        if (rows[0].profile_photo_data) {
+            res.type(rows[0].profile_photo_mime_type || "image/jpeg");
+            return res.send(rows[0].profile_photo_data);
         }
         const filePath = path.resolve(memberPhotoRoot, rows[0].profile_photo_storage_key);
         if (!filePath.startsWith(`${memberPhotoRoot}${path.sep}`) || !fs.existsSync(filePath)) {
@@ -1025,9 +1030,10 @@ router.post("/profile/photo", authenticateMember, memberPhotoUpload.single("phot
             return res.status(404).json({ success: false, message: "Member not found." });
         }
         const previousKey = rows[0].profile_photo_storage_key;
+        const photoData = fs.readFileSync(req.file.path);
         await connection.query(`UPDATE members SET profile_photo_file_name = ?, profile_photo_storage_key = ?,
-            profile_photo_mime_type = ?, profile_photo_updated_at = NOW() WHERE member_id = ?`,
-        [req.file.originalname, req.file.filename, req.file.mimetype, req.member.memberId]);
+            profile_photo_mime_type = ?, profile_photo_data = ?, profile_photo_updated_at = NOW() WHERE member_id = ?`,
+        [req.file.originalname, req.file.filename, req.file.mimetype, photoData, req.member.memberId]);
         await connection.commit(); committed = true;
         if (previousKey) {
             const previousPath = path.resolve(memberPhotoRoot, previousKey);

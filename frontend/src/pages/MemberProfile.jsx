@@ -1,0 +1,59 @@
+import { useEffect, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import api from "../api/api";
+import DashboardLayout from "../layouts/DashboardLayout";
+
+function MemberProfile() {
+    const { memberId } = useParams();
+    const navigate = useNavigate();
+    const [record, setRecord] = useState(null);
+    const [form, setForm] = useState(null);
+    const [photoUrl, setPhotoUrl] = useState("");
+    const [editing, setEditing] = useState(false);
+    const [busy, setBusy] = useState(true);
+    const [message, setMessage] = useState("");
+
+    const load = async () => {
+        setBusy(true); setMessage("");
+        try {
+            const { data } = await api.get(`/members/${memberId}/profile`);
+            setRecord(data); setForm(data.member);
+            try {
+                const photo = await api.get(`/members/${memberId}/profile/photo`, { responseType: "blob" });
+                setPhotoUrl((old) => { if (old) URL.revokeObjectURL(old); return URL.createObjectURL(photo.data); });
+            } catch (error) { if (error.response?.status !== 404) throw error; }
+        } catch (error) { setMessage(error.response?.data?.message || "Unable to load the member profile."); }
+        finally { setBusy(false); }
+    };
+    useEffect(() => { load(); return () => { if (photoUrl) URL.revokeObjectURL(photoUrl); }; }, [memberId]);
+    const update = ({ target: { name, value } }) => setForm((current) => ({ ...current, [name]: value }));
+    const save = async (event) => {
+        event.preventDefault(); setBusy(true); setMessage("");
+        try { const { data } = await api.patch(`/members/${memberId}/profile`, form); setMessage(data.message); setEditing(false); await load(); }
+        catch (error) { setMessage(error.response?.data?.message || "Unable to update the member record."); setBusy(false); }
+    };
+    const field = (label, name, options = {}) => <label className={`payment-field ${options.full ? "loan-field-full" : ""}`}><span>{label}{options.required ? " *" : ""}</span>{options.textarea ? <textarea rows="3" name={name} required={options.required} value={form[name] || ""} onChange={update} /> : <input type={options.type || "text"} name={name} required={options.required} disabled={options.disabled} value={form[name] || ""} onChange={update} />}{options.note && <small>{options.note}</small>}</label>;
+
+    if (busy && !record) return <DashboardLayout><div className="page-message">Loading member profile...</div></DashboardLayout>;
+    if (!record) return <DashboardLayout><div className="dashboard-error"><p>{message}</p></div></DashboardLayout>;
+    const member = record.member;
+    return <DashboardLayout>
+        <div className="page-header"><div><button className="back-button" onClick={() => navigate(`/members/${memberId}`)}>← Financial Record</button><span className="section-eyebrow">Official member profile</span><h2>{[member.firstName, member.middleName, member.lastName].filter(Boolean).join(" ")}</h2><p>{member.membershipNo}</p></div>{record.canEdit && !editing && <button className="primary-button" onClick={() => setEditing(true)}>Edit Member Information</button>}</div>
+        {message && <div className="form-alert">{message}</div>}
+        {!editing ? <div className="dashboard-panel">
+            <div className="panel-header"><div><span className="section-eyebrow">Identity</span><h3>Personal and service record</h3></div><div className="member-profile-photo">{photoUrl ? <img src={photoUrl} alt={`${member.firstName} passport`} /> : <span>{member.firstName?.[0]}{member.lastName?.[0]}</span>}<small>{photoUrl ? "Member passport" : "No passport uploaded"}</small></div></div>
+            <div className="business-price-grid">
+                {[['Membership Number',member.membershipNo],['Service Number',member.serviceNumber],['Phone / WhatsApp',member.phone],['Email',member.email],['Gender',member.gender],['Date of Birth',member.dateOfBirth],['First Appointment',member.dateOfFirstAppointment],['Joined Cooperative',member.joinedDate],['Command',member.command],['Rank',member.rankName],['Residential Address',member.address]].map(([label,value]) => <div key={label}><span>{label}</span><strong>{value || '—'}</strong></div>)}
+            </div>
+            <div className="panel-header"><div><span className="section-eyebrow">Emergency contact</span><h3>Next of kin</h3></div></div>
+            <div className="business-price-grid">{[['Name',member.nextOfKinName],['Relationship',member.nextOfKinRelationship],['Phone',member.nextOfKinPhone],['Email',member.nextOfKinEmail],['Address',member.nextOfKinAddress]].map(([label,value]) => <div key={label}><span>{label}</span><strong>{value || '—'}</strong></div>)}</div>
+        </div> : <form className="dashboard-panel" onSubmit={save}>
+            <div className="panel-header"><div><h3>Edit Member Information</h3><p>Membership number, joining date and financial balances are protected.</p></div></div>
+            <div className="form-grid">
+                {field('Membership Number','membershipNo',{disabled:true})}{field('Service Number','serviceNumber',{required:true})}{field('First Name','firstName',{required:true})}{field('Middle Name','middleName')}{field('Last Name','lastName',{required:true})}{field('Phone / WhatsApp','phone',{required:true,type:'tel'})}{field('Email','email',{type:'email'})}{field('Gender','gender',{required:true})}{field('Date of Birth','dateOfBirth',{required:true,type:'date'})}{field('First Appointment','dateOfFirstAppointment',{required:true,type:'date'})}{field('Date Joined','joinedDate',{type:'date',disabled:true,note:'Locked because it determines the membership-number year.'})}{field('Command','command',{required:true})}{field('Residential Address','address',{required:true,textarea:true,full:true})}
+            </div><div className="panel-header"><div><h3>Next of kin</h3></div></div><div className="form-grid">{field('Name','nextOfKinName',{required:true})}{field('Relationship','nextOfKinRelationship',{required:true})}{field('Phone','nextOfKinPhone',{required:true,type:'tel'})}{field('Email','nextOfKinEmail',{type:'email'})}{field('Address','nextOfKinAddress',{required:true,textarea:true,full:true})}</div>
+            <div className="payment-form-actions"><button type="button" className="table-action-button" onClick={() => { setForm(record.member); setEditing(false); }}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? 'Saving...' : 'Save Member Information'}</button></div>
+        </form>}
+    </DashboardLayout>;
+}
+export default MemberProfile;

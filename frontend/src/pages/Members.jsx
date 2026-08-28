@@ -14,6 +14,9 @@ import DashboardLayout from "../layouts/DashboardLayout";
 
 function Members() {
 
+    const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+    const canHarmonizeNumbers = (storedUser?.roles || []).includes("Super Administrator");
+
     const navigate =
         useNavigate();
 
@@ -52,6 +55,8 @@ function Members() {
 
     const [loadingNumberingPreview, setLoadingNumberingPreview] =
         useState(false);
+
+    const [applyingNumbering, setApplyingNumbering] = useState(false);
 
 
     const loadMembers =
@@ -243,6 +248,18 @@ function Members() {
         }
     };
 
+    const applyNumberingHarmonization = async () => {
+        if (!window.confirm("Apply every ready membership-number change? Member portal usernames and linked account numbers will be updated together.")) return;
+        setApplyingNumbering(true); setError("");
+        try {
+            const { data } = await api.post("/members/numbering-harmonization/apply", { confirmation: "HARMONIZE" });
+            await loadMembers(); await loadNumberingPreview();
+            window.alert(data.message);
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to apply membership-number harmonization.");
+        } finally { setApplyingNumbering(false); }
+    };
+
 
     return (
         <DashboardLayout>
@@ -327,6 +344,9 @@ function Members() {
                             </div>
                             <button type="button" className="table-action-button" onClick={() => setNumberingPreview(null)}>Close</button>
                         </div>
+                        {canHarmonizeNumbers && numberingPreview.summary.review === 0 && numberingPreview.summary.ready > 0 && (
+                            <div className="report-actions"><button type="button" className="primary-button" disabled={applyingNumbering} onClick={applyNumberingHarmonization}>{applyingNumbering ? "Applying..." : "Apply Harmonization"}</button></div>
+                        )}
                         <p>
                             Total: {numberingPreview.summary.total} · Ready: {numberingPreview.summary.ready} ·
                             Unchanged: {numberingPreview.summary.unchanged} · Needs review: {numberingPreview.summary.review}

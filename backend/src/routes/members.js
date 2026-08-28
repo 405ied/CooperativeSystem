@@ -800,6 +800,46 @@ router.patch(
     }
 );
 
+router.get("/:memberId/profile/photo", authenticateToken, requireRole(...memberRecordViewRoles), async (req, res) => {
+    try {
+        const [rows] = await pool.query("SELECT profile_photo_data, profile_photo_mime_type FROM members WHERE member_id = ? LIMIT 1", [Number(req.params.memberId)]);
+        if (!rows.length || !rows[0].profile_photo_data) return res.status(404).json({ success: false, message: "Profile photo not found." });
+        res.type(rows[0].profile_photo_mime_type || "image/jpeg");
+        return res.send(rows[0].profile_photo_data);
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to retrieve the profile photo." });
+    }
+});
+
+router.post("/numbering-harmonization/apply", authenticateToken, requireRole("Super Administrator"), async (req, res) => {
+    if (req.body.confirmation !== "HARMONIZE") return res.status(400).json({ success: false, message: "Explicit harmonization confirmation is required." });
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [members] = await connection.query("SELECT member_id, membership_no, first_name, middle_name, last_name, joined_date FROM members ORDER BY member_id FOR UPDATE");
+        const preview = previewHarmonization(members);
+        const blocked = preview.filter((row) => row.status === "review");
+        if (blocked.length) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "Resolve preview exceptions before harmonization.", data: blocked });
+        }
+        let changed = 0;
+        for (const row of preview.filter((item) => item.status === "ready")) {
+            await connection.query("INSERT IGNORE INTO member_membership_aliases (member_id, membership_no_alias) VALUES (?, ?)", [row.memberId, row.currentMembershipNo]);
+            await connection.query(`UPDATE member_accounts SET account_no = CONCAT(?, SUBSTRING(account_no, CHAR_LENGTH(?) + 1)) WHERE member_id = ? AND account_no LIKE CONCAT(?, '%')`, [row.proposedMembershipNo, row.currentMembershipNo, row.memberId, row.currentMembershipNo]);
+            await connection.query("UPDATE member_portal_accounts SET username = ? WHERE member_id = ?", [row.proposedMembershipNo, row.memberId]);
+            await connection.query("UPDATE members SET membership_no = ? WHERE member_id = ?", [row.proposedMembershipNo, row.memberId]);
+            changed += 1;
+        }
+        await connection.commit();
+        return res.json({ success: true, changed, message: `${changed} membership record(s) harmonized successfully.` });
+    } catch (error) {
+        await connection.rollback();
+        console.error("Membership harmonization error:", error);
+        return res.status(500).json({ success: false, message: error.message || "Unable to harmonize membership numbers." });
+    } finally { connection.release(); }
+});
+
 /*
 |--------------------------------------------------------------------------
 | UPDATE MEMBER RANK / SALARY

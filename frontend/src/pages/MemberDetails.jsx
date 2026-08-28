@@ -363,6 +363,10 @@ const saveEligibility =
 
     <div className="page-header-actions">
 
+        <button type="button" className="primary-button" onClick={() => navigate(`/members/${memberId}/profile`)}>
+            Member Profile
+        </button>
+
         <button
             type="button"
             className="table-action-button"
@@ -431,7 +435,7 @@ const saveEligibility =
 
 </div>
 
-{profile && !editingProfile && (
+{false && profile && !editingProfile && (
     <div className="dashboard-panel">
         <div className="panel-header">
             <div><span className="section-eyebrow">Official membership record</span><h3>Personal and contact information</h3></div>
@@ -461,7 +465,7 @@ const saveEligibility =
     </div>
 )}
 
-{profile && editingProfile && profileForm && (
+{false && profile && editingProfile && profileForm && (
     <form className="dashboard-panel" onSubmit={saveProfile}>
         <div className="panel-header">
             <div><span className="section-eyebrow">Membership records</span><h3>Edit Member Information</h3><p>The membership number and financial balances cannot be changed here.</p></div>

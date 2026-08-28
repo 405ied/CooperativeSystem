@@ -10,6 +10,7 @@ import Dashboard from "./pages/Dashboard";
 import Members from "./pages/Members";
 import MemberDetails from "./pages/MemberDetails";
 import MemberCreate from "./pages/MemberCreate";
+import MemberProfile from "./pages/MemberProfile";
 import Collections from "./pages/Collections";
 import Loans from "./pages/Loans";
 import LoanDetails from "./pages/LoanDetails";
@@ -131,6 +132,7 @@ function App() {
         </ProtectedRoute>
     }
 />
+<Route path="/members/:memberId/profile" element={<ProtectedRoute><MemberProfile /></ProtectedRoute>} />
 <Route
     path="/loans"
     element={
