@@ -121,7 +121,8 @@ router.post(
     requireRole(
         "Super Administrator",
         "Member Officer",
-        "Manager"
+        "Manager",
+        "General Secretary"
     ),
     async (req, res) => {
 
@@ -132,6 +133,8 @@ router.post(
 
             const {
                 branchId,
+                registrationMode,
+                existingMembershipNo,
                 serviceNumber,
                 firstName,
                 middleName,
@@ -198,7 +201,35 @@ router.post(
                 return res.status(400).json({ success: false, message: "Selected NIS rank was not found." });
             }
 
-            const { membershipNo } = await generateMembershipNumber(connection, joinedDate);
+            const isExistingMember = registrationMode === "existing";
+            let membershipNo;
+            if (isExistingMember) {
+                membershipNo = String(existingMembershipNo || "").trim().toUpperCase().replace(/\s+/g, "");
+                const numberMatch = membershipNo.match(/^OS\/A\/(\d{2})\/(\d{4})$/);
+                if (!numberMatch) {
+                    await connection.rollback();
+                    return res.status(400).json({ success: false, message: "Enter the existing number as OS/A/YY/NNNN, for example OS/A/15/0015." });
+                }
+                const joinedYear = String(joinedDate).slice(2, 4);
+                if (numberMatch[1] !== joinedYear) {
+                    await connection.rollback();
+                    return res.status(400).json({ success: false, message: `The membership-number year ${numberMatch[1]} does not match the Date Joined year ${joinedYear}. Confirm the official joining date.` });
+                }
+                const serial = Number(numberMatch[2]);
+                if (serial < 1) {
+                    await connection.rollback();
+                    return res.status(400).json({ success: false, message: "The membership serial must be at least 0001." });
+                }
+                const [serialRows] = await connection.query(`SELECT member_id, membership_no FROM members
+                    WHERE membership_no REGEXP '[0-9]+$'
+                      AND CAST(REGEXP_SUBSTR(membership_no, '[0-9]+$') AS UNSIGNED) = ? LIMIT 1`, [serial]);
+                if (serialRows.length) {
+                    await connection.rollback();
+                    return res.status(409).json({ success: false, message: `Continuous serial ${numberMatch[2]} is already assigned to ${serialRows[0].membership_no}.` });
+                }
+            } else {
+                ({ membershipNo } = await generateMembershipNumber(connection, joinedDate));
+            }
 
             const [memberResult] = await connection.query(
                 `
@@ -302,18 +333,21 @@ router.post(
                 );
             }
 
-            await ensureMemberObligations(connection, {
-                memberId,
-                effectiveDate: joinedDate,
-                userId: req.user.userId
-            });
+            if (!isExistingMember) {
+                await ensureMemberObligations(connection, {
+                    memberId,
+                    effectiveDate: joinedDate,
+                    userId: req.user.userId
+                });
+            }
 
             await connection.commit();
 
             return res.status(201).json({
                 success: true,
-                message:
-                    "Member registered with default accounts and compulsory obligations successfully.",
+                message: isExistingMember
+                    ? "Existing member registered with the verified membership number and default accounts. Historical balances remain ready for controlled migration."
+                    : "Member registered with default accounts and compulsory obligations successfully.",
                 memberId,
                 membershipNo
             });

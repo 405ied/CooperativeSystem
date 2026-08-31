@@ -6,6 +6,7 @@ import DashboardLayout from "../layouts/DashboardLayout";
 
 const today = new Date().toISOString().slice(0, 10);
 const initialForm = {
+    registrationMode: "new", existingMembershipNo: "",
     serviceNumber: "", firstName: "", middleName: "", lastName: "",
     phone: "", email: "", gender: "", dateOfBirth: "", dateOfFirstAppointment: "",
     joinedDate: today, command: "", address: "", rankId: "", actualMonthlySalary: "",
@@ -20,6 +21,7 @@ function MemberCreate() {
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
     const joinedYear = /^\d{4}-/.test(form.joinedDate) ? form.joinedDate.slice(2, 4) : "YY";
+    const isExistingMember = form.registrationMode === "existing";
 
     useEffect(() => {
         api.get("/members/options/ranks")
@@ -57,7 +59,7 @@ function MemberCreate() {
                 <textarea name={name} rows="3" required={options.required !== false} value={form[name]} onChange={update} />
             ) : (
                 <input name={name} type={options.type || "text"} required={options.required !== false}
-                    min={options.min} step={options.step} value={form[name]} onChange={update} />
+                    min={options.min} step={options.step} placeholder={options.placeholder} value={form[name]} onChange={update} />
             )}
         </label>
     );
@@ -65,7 +67,7 @@ function MemberCreate() {
     return (
         <DashboardLayout>
             <div className="page-header">
-                <div><span className="section-eyebrow">Membership</span><h2>Register New Member</h2><p>Create the personal, service and next-of-kin record.</p></div>
+                <div><span className="section-eyebrow">Membership</span><h2>{isExistingMember ? "Register Existing Member" : "Register New Member"}</h2><p>Create the personal, service and next-of-kin record.</p></div>
                 <button type="button" className="back-button" onClick={() => navigate("/members")}>← Back to Members</button>
             </div>
 
@@ -74,11 +76,13 @@ function MemberCreate() {
 
                 <div className="panel-header"><div><span className="section-eyebrow">Identity</span><h3>Membership and personal details</h3></div></div>
                 <div className="form-grid">
-                    <div className="payment-field">
+                    <label className="payment-field"><span>Registration Type *</span><select name="registrationMode" value={form.registrationMode} onChange={update}><option value="new">New member — generate number</option><option value="existing">Existing member — retain verified number</option></select></label>
+                    {isExistingMember ? field("Existing Membership Number", "existingMembershipNo", { placeholder: "OS/A/15/0015" }) : <div className="payment-field">
                         <span>Membership Number</span>
                         <strong>OS/A/{joinedYear}/NNNN</strong>
                         <small>Generated automatically from the joining year and the next continuous cooperative serial.</small>
-                    </div>
+                    </div>}
+                    {isExistingMember && <div className="form-alert loan-field-full">Enter the verified official number. Its YY must match Date Joined and NNNN must be the existing continuous serial. No new joining charges will be created.</div>}
                     {field("Service Number", "serviceNumber")}
                     {field("First Name", "firstName")}
                     {field("Middle Name", "middleName", { required: false })}
