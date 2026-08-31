@@ -110,7 +110,7 @@ if (
         settings.salary_repayment_cap_percent || 80;
 
     // -----------------------------------------
-    // 3. Ordinary savings balance
+    // 3. Ordinary savings + shares and capital balance
     //
     // Credits increase savings.
     // Debits reduce savings.
@@ -138,7 +138,7 @@ if (
                 ON mle.member_account_id =
                    ma.member_account_id
             WHERE ma.member_id = ?
-              AND mat.code = 'ORD_SAV'
+              AND mat.code IN ('ORD_SAV', 'ORD-SAV')
               AND ma.status = 'active'
             `,
             [memberId]
@@ -150,8 +150,20 @@ if (
                 ?.savings_balance || 0
         );
 
+    const [shareRows] = await connection.query(
+        `SELECT COALESCE(SUM(CASE WHEN mle.direction = 'credit' THEN mle.amount ELSE -mle.amount END), 0) AS share_balance
+         FROM member_accounts ma
+         JOIN member_account_types mat ON mat.account_type_id = ma.account_type_id
+         LEFT JOIN member_ledger_entries mle ON mle.member_account_id = ma.member_account_id
+         WHERE ma.member_id = ? AND mat.code IN ('SHARES', 'SHARE') AND ma.status = 'active'`,
+        [memberId]
+    );
+
+    const shareCapital = Number(shareRows[0]?.share_balance || 0);
+    const qualifyingSavingsAndShares = Number((ordinarySavings + shareCapital).toFixed(2));
+
     const maximumNormalLoanBySavings =
-        ordinarySavings *
+        qualifyingSavingsAndShares *
         savingsMultiplier;
 
     // -----------------------------------------
@@ -199,9 +211,14 @@ if (
             [memberId]
         );
 
+    const [legacyRows] = await connection.query(`SELECT normal_loan_outstanding, compassion_loan_outstanding,
+        internal_business_outstanding, external_business_outstanding
+        FROM member_opening_balances WHERE member_id = ? AND status = 'posted' LIMIT 1`, [memberId]);
+    const legacyNormalLoanOutstanding = Number(legacyRows[0]?.normal_loan_outstanding || 0);
+
     const existingNormalLoanOutstanding =
         Number(
-            normalLoanRows
+            (normalLoanRows
                 .reduce(
                     (sum, loan) =>
                         sum +
@@ -209,7 +226,7 @@ if (
                             loan.outstanding_principal || 0
                         ),
                     0
-                )
+                ) + legacyNormalLoanOutstanding)
                 .toFixed(2)
         );
 
@@ -421,6 +438,12 @@ if (
         ordinarySavings:
             ordinarySavings,
 
+        shareCapital:
+            shareCapital,
+
+        qualifyingSavingsAndShares:
+            qualifyingSavingsAndShares,
+
         savingsMultiplier:
             savingsMultiplier,
 
@@ -429,6 +452,13 @@ if (
 
         existingNormalLoanOutstanding:
             existingNormalLoanOutstanding,
+
+        legacyOpeningLiabilities: {
+            normalLoan: legacyNormalLoanOutstanding,
+            compassionLoan: Number(legacyRows[0]?.compassion_loan_outstanding || 0),
+            internalBusiness: Number(legacyRows[0]?.internal_business_outstanding || 0),
+            externalBusiness: Number(legacyRows[0]?.external_business_outstanding || 0)
+        },
 
         maximumAdditionalNormalLoan:
             maximumAdditionalNormalLoan,

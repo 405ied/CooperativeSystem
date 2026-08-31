@@ -1,0 +1,53 @@
+const express = require("express");
+const pool = require("../db");
+const { authenticateToken, requireRole } = require("../middleware/auth");
+const router = express.Router();
+const controlRoles = requireRole("Super Administrator", "Financial Secretary");
+const amountFields = ["ordinarySavings", "targetSavings", "shareCapital", "normalLoanOutstanding", "compassionLoanOutstanding", "internalBusinessOutstanding", "externalBusinessOutstanding", "otherMemberAsset", "otherMemberLiability"];
+const columns = { ordinarySavings: "ordinary_savings", targetSavings: "target_savings", shareCapital: "share_capital", normalLoanOutstanding: "normal_loan_outstanding", compassionLoanOutstanding: "compassion_loan_outstanding", internalBusinessOutstanding: "internal_business_outstanding", externalBusinessOutstanding: "external_business_outstanding", otherMemberAsset: "other_member_asset", otherMemberLiability: "other_member_liability" };
+const dateValue = (value) => value instanceof Date ? value.toISOString().slice(0, 10) : String(value || "").slice(0, 10);
+const responseRow = (row) => row && ({ openingBalanceId: row.opening_balance_id, memberId: row.member_id, effectiveDate: dateValue(row.effective_date), ...Object.fromEntries(amountFields.map((key) => [key, Number(row[columns[key]] || 0)])), sourceReference: row.source_reference, notes: row.notes, status: row.status, postedAt: row.posted_at });
+
+router.get("/members/:memberId", authenticateToken, controlRoles, async (req, res) => {
+    const [rows] = await pool.query("SELECT * FROM member_opening_balances WHERE member_id = ? LIMIT 1", [Number(req.params.memberId)]);
+    res.json({ success: true, balance: responseRow(rows[0]) });
+});
+
+router.put("/members/:memberId", authenticateToken, controlRoles, async (req, res) => {
+    try {
+        const memberId = Number(req.params.memberId);
+        const values = Object.fromEntries(amountFields.map((key) => [key, Number(req.body[key] || 0)]));
+        if (!memberId || amountFields.some((key) => !Number.isFinite(values[key]) || values[key] < 0)) return res.status(400).json({ success: false, message: "Opening balances must be valid amounts of zero or greater." });
+        const effectiveDate = String(req.body.effectiveDate || "").trim();
+        const sourceReference = String(req.body.sourceReference || "").trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate) || !sourceReference) return res.status(400).json({ success: false, message: "Effective date and source reference are required." });
+        const [existing] = await pool.query("SELECT status FROM member_opening_balances WHERE member_id = ?", [memberId]);
+        if (existing[0] && existing[0].status !== "draft") return res.status(409).json({ success: false, message: "Posted opening balances cannot be overwritten." });
+        await pool.query(`INSERT INTO member_opening_balances
+            (member_id,effective_date,ordinary_savings,target_savings,share_capital,normal_loan_outstanding,compassion_loan_outstanding,internal_business_outstanding,external_business_outstanding,other_member_asset,other_member_liability,source_reference,notes,created_by,updated_by)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE effective_date=VALUES(effective_date),ordinary_savings=VALUES(ordinary_savings),target_savings=VALUES(target_savings),share_capital=VALUES(share_capital),normal_loan_outstanding=VALUES(normal_loan_outstanding),compassion_loan_outstanding=VALUES(compassion_loan_outstanding),internal_business_outstanding=VALUES(internal_business_outstanding),external_business_outstanding=VALUES(external_business_outstanding),other_member_asset=VALUES(other_member_asset),other_member_liability=VALUES(other_member_liability),source_reference=VALUES(source_reference),notes=VALUES(notes),updated_by=VALUES(updated_by)`,
+        [memberId,effectiveDate,...amountFields.map((key)=>values[key]),sourceReference,String(req.body.notes||"").trim()||null,req.user.userId,req.user.userId]);
+        res.json({ success: true, message: "Opening balances saved as an editable draft." });
+    } catch (error) { res.status(500).json({ success: false, message: error.message }); }
+});
+
+router.post("/members/:memberId/post", authenticateToken, controlRoles, async (req, res) => {
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const memberId = Number(req.params.memberId);
+        const [rows] = await connection.query("SELECT * FROM member_opening_balances WHERE member_id = ? AND status = 'draft' FOR UPDATE", [memberId]);
+        if (!rows.length) { await connection.rollback(); return res.status(409).json({ success: false, message: "An editable draft is required before posting." }); }
+        const row = rows[0]; const reference = `OPEN-${row.opening_balance_id}`;
+        const postings = [["ORD_SAV",row.ordinary_savings,"Opening ordinary savings"],["TGT_SAV",row.target_savings,"Opening target savings"],["SHARES",row.share_capital,"Opening shares and capital"]];
+        for (const [code, value, narration] of postings) if (Number(value) > 0) {
+            const [accounts] = await connection.query(`SELECT ma.member_account_id FROM member_accounts ma JOIN member_account_types mat ON mat.account_type_id=ma.account_type_id WHERE ma.member_id=? AND mat.code=? LIMIT 1`, [memberId,code]);
+            if (!accounts.length) throw new Error(`Required ${code} member account is missing.`);
+            await connection.query(`INSERT INTO member_ledger_entries (member_account_id,transaction_date,value_date,direction,amount,reference_no,source_type,source_id,narration) VALUES (?,NOW(),?,'credit',?,?,'opening_balance',?,?)`, [accounts[0].member_account_id,row.effective_date,value,reference,row.opening_balance_id,narration]);
+        }
+        await connection.query("UPDATE member_opening_balances SET status='posted',posted_by=?,posted_at=NOW(),updated_by=? WHERE opening_balance_id=?", [req.user.userId,req.user.userId,row.opening_balance_id]);
+        await connection.commit(); res.json({ success: true, message: "Verified opening balances posted successfully." });
+    } catch (error) { await connection.rollback(); res.status(500).json({ success: false, message: error.message }); }
+    finally { connection.release(); }
+});
+module.exports = router;

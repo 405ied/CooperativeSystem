@@ -15,6 +15,9 @@ import StatCard from "../components/StatCard";
 
 function MemberDetails() {
 
+    const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+    const canManageOpeningBalances = (storedUser?.roles || []).some((role) => ["Super Administrator", "Financial Secretary"].includes(role));
+
     const {
         memberId,
     } =
@@ -362,6 +365,10 @@ const saveEligibility =
 
 
     <div className="page-header-actions">
+
+        {canManageOpeningBalances && <button type="button" className="table-action-button" onClick={() => navigate(`/members/${memberId}/opening-balances`)}>
+            Opening Balances
+        </button>}
 
         <button type="button" className="primary-button" onClick={() => navigate(`/members/${memberId}/profile`)}>
             Member Profile

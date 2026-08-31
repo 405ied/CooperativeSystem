@@ -11,6 +11,7 @@ import Members from "./pages/Members";
 import MemberDetails from "./pages/MemberDetails";
 import MemberCreate from "./pages/MemberCreate";
 import MemberProfile from "./pages/MemberProfile";
+import MemberOpeningBalances from "./pages/MemberOpeningBalances";
 import Collections from "./pages/Collections";
 import Loans from "./pages/Loans";
 import LoanDetails from "./pages/LoanDetails";
@@ -133,6 +134,7 @@ function App() {
     }
 />
 <Route path="/members/:memberId/profile" element={<ProtectedRoute><MemberProfile /></ProtectedRoute>} />
+<Route path="/members/:memberId/opening-balances" element={<ProtectedRoute><MemberOpeningBalances /></ProtectedRoute>} />
 <Route
     path="/loans"
     element={

@@ -35,7 +35,9 @@ function LoanEligibilityCard({ eligibility, loading }) {
                 <div><span>Current business deductions</span><strong>{money(eligibility.obligations?.internalBusinessMonthly)}</strong></div>
                 <div className="loan-metric-highlight"><span>Available monthly capacity</span><strong>{money(eligibility.availableMonthlyCapacity)}</strong></div>
                 <div><span>Ordinary savings</span><strong>{money(eligibility.ordinarySavings)}</strong></div>
-                <div><span>Normal loan cap (2× savings)</span><strong>{money(eligibility.maximumNormalLoanBySavings)}</strong></div>
+                <div><span>Shares and capital</span><strong>{money(eligibility.shareCapital)}</strong></div>
+                <div><span>Qualifying savings + shares</span><strong>{money(eligibility.qualifyingSavingsAndShares)}</strong></div>
+                <div><span>Normal loan cap (2× savings + shares)</span><strong>{money(eligibility.maximumNormalLoanBySavings)}</strong></div>
                 <div><span>Existing normal-loan principal</span><strong>{money(eligibility.existingNormalLoanOutstanding)}</strong></div>
                 <div className="loan-metric-highlight"><span>Maximum additional normal loan</span><strong>{money(eligibility.maximumAdditionalNormalLoan ?? eligibility.maximumNormalLoanBySavings)}</strong></div>
                 {eligibility.initialNormalLoan && (

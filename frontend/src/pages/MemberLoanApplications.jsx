@@ -191,6 +191,8 @@ function MemberLoanApplications() {
                         <p className="member-eyebrow">My eligibility</p><h2>Current limits</h2>
                         {loading ? <p>Calculating...</p> : eligibility && <dl>
                             <div><dt>Ordinary savings</dt><dd>{money(eligibility.ordinarySavings)}</dd></div>
+                            <div><dt>Shares and capital</dt><dd>{money(eligibility.shareCapital)}</dd></div>
+                            <div><dt>Qualifying savings + shares</dt><dd>{money(eligibility.qualifyingSavingsAndShares)}</dd></div>
                             <div><dt>Normal loan available</dt><dd>{money(eligibility.maximumAdditionalNormalLoan)}</dd></div>
                             <div><dt>Monthly capacity available</dt><dd>{money(eligibility.availableMonthlyCapacity)}</dd></div>
                             <div><dt>Existing loan obligation</dt><dd>{money(eligibility.obligations.loanMonthly)}</dd></div>
