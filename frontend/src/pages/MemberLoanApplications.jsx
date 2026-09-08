@@ -8,6 +8,8 @@ const money = (value) => new Intl.NumberFormat("en-NG", {
 
 const applicationGuidance = (application) => {
     if (application.status === "draft") return { title: "Incomplete old request", message: "Start a new application above using the combined statement upload.", step: 0 };
+    if (application.status === "awaiting_guarantors") return { title: "Awaiting guarantors", message: "Both selected guarantors must accept before officials receive this application.", step: 0 };
+    if (application.status === "guarantor_declined") return { title: "Guarantor declined", message: "A guarantor declined. Submit a new application with two willing guarantors.", step: 0 };
     if (application.status === "submitted") return { title: "Submitted successfully", message: "The cooperative has received your request. No further action is required now.", step: 1 };
     if (application.status === "under_review") return { title: "Under cooperative review", message: "Your eligibility and supporting documents are being assessed.", step: 2 };
     if (application.status === "approved" && application.financingStatus === "active") return { title: "Approved and active", message: "Your loan account is active. Repayment information is available on your dashboard.", step: 3 };
@@ -22,7 +24,7 @@ function MemberLoanApplications() {
     const [products, setProducts] = useState([]);
     const [eligibility, setEligibility] = useState(null);
     const [applications, setApplications] = useState([]);
-    const [form, setForm] = useState({ productCode: "QH-001", amount: "", tenureMonths: "", purpose: "" });
+    const [form, setForm] = useState({ productCode: "QH-001", amount: "", tenureMonths: "", purpose: "", guarantorOne: "", guarantorTwo: "", transactionPin: "" });
     const [statementFile, setStatementFile] = useState(null);
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
@@ -110,14 +112,21 @@ function MemberLoanApplications() {
             body.append("amount", String(Number(form.amount)));
             body.append("tenureMonths", String(Number(form.tenureMonths)));
             body.append("purpose", form.purpose.trim());
+            body.append("guarantorOne", form.guarantorOne.trim());
+            body.append("guarantorTwo", form.guarantorTwo.trim());
+            body.append("transactionPin", form.transactionPin);
             if (form.productCode === "QH-001" && statementFile) body.append("statement", statementFile);
             const { data } = await memberApi.post("/loans/applications", body);
             setSuccess(`${data.message} Reference: ${data.application.applicationNo}`);
-            setForm((current) => ({ ...current, amount: "", tenureMonths: "", purpose: "" }));
+            setForm((current) => ({ ...current, amount: "", tenureMonths: "", purpose: "", guarantorOne: "", guarantorTwo: "", transactionPin: "" }));
             setStatementFile(null);
             applicationForm.reset();
             await load();
         } catch (requestError) {
+            if (requestError.response?.data?.code === "PIN_SETUP_REQUIRED") {
+                navigate("/member/security-pin");
+                return;
+            }
             if (!handleAuthError(requestError)) {
                 setError(requestError.response?.data?.message || "Unable to submit your application.");
             }
@@ -168,6 +177,16 @@ function MemberLoanApplications() {
                         </label>
                         <label>Purpose
                             <textarea name="purpose" rows="4" maxLength="255" value={form.purpose} onChange={update} required placeholder="Briefly explain why you need this financing" />
+                        </label>
+                        <label>First guarantor membership number
+                            <input name="guarantorOne" value={form.guarantorOne} onChange={update} required placeholder="OS/A/13/0045" />
+                        </label>
+                        <label>Second guarantor membership number
+                            <input name="guarantorTwo" value={form.guarantorTwo} onChange={update} required placeholder="OS/A/14/0046" />
+                        </label>
+                        <label>Your transaction PIN
+                            <input name="transactionPin" type="password" inputMode="numeric" pattern="[0-9]{4,6}" maxLength="6" value={form.transactionPin} onChange={(event) => setForm(current => ({...current, transactionPin: event.target.value.replace(/\D/g, '')}))} required />
+                            <span className="member-rule-note">This authorizes the request. Your two guarantors will separately approve it with their own PINs.</span>
                         </label>
                         {form.productCode === "QH-001" && <label>Combined salary-account statements (minimum 3 months)
                             <input name="statement" type="file" accept="application/pdf,image/jpeg,image/png"
@@ -229,6 +248,9 @@ function MemberLoanApplications() {
                                         {clearingDraftId === application.applicationId ? "Clearing..." : "Clear old draft"}
                                     </button>}
                                     {application.productCode === "QH-001" && application.statementMonths >= 3 && <p className="member-document-confirmation">✓ Combined statement received (3+ months)</p>}
+                                    {application.guarantors?.length > 0 && <dl className="member-decision-details">
+                                        {application.guarantors.map((guarantor) => <div key={guarantor.membershipNo}><dt>{guarantor.fullName} ({guarantor.membershipNo})</dt><dd>{guarantor.status}</dd></div>)}
+                                    </dl>}
                                     {application.status === "approved" && <dl className="member-decision-details">
                                         <div><dt>Approved amount</dt><dd>{money(application.approvedAmount)}</dd></div>
                                         <div><dt>Approved tenure</dt><dd>{application.approvedTenureMonths || "—"} months</dd></div>

@@ -88,7 +88,7 @@ router.get(
                 LEFT JOIN financing_accounts fa
                     ON fa.application_id = app.application_id
                 WHERE fp.product_code IN ('QH-001', 'CL-001')
-                  AND app.status <> 'draft'
+                  AND app.status NOT IN ('draft', 'awaiting_guarantors', 'guarantor_declined')
                 ORDER BY app.application_date DESC, app.application_id DESC
                 `
             );
@@ -1003,6 +1003,7 @@ router.post(
                         fa.requested_amount,
                         fa.requested_tenure_months,
                         fa.status,
+                        fa.requires_guarantors,
                         fp.product_code,
                         fp.product_name,
                         fp.product_type,
@@ -1028,6 +1029,19 @@ router.post(
 
             const application =
                 applications[0];
+
+            if (application.requires_guarantors) {
+                const [guarantorStatus] = await connection.query(`SELECT
+                    SUM(status = 'accepted') AS accepted_count,
+                    SUM(status = 'declined') AS declined_count,
+                    COUNT(*) AS guarantor_count
+                    FROM loan_application_guarantors WHERE application_id = ?`, [applicationId]);
+                if (Number(guarantorStatus[0].guarantor_count) !== 2 ||
+                    Number(guarantorStatus[0].accepted_count) !== 2 || Number(guarantorStatus[0].declined_count) !== 0) {
+                    await connection.rollback();
+                    return res.status(409).json({ success: false, message: "Both selected guarantors must accept before this application can be approved." });
+                }
+            }
 
             if (
                 !["QH-001", "CL-001"].includes(

@@ -12,6 +12,7 @@ function MemberPortalDashboard() {
     const [portal, setPortal] = useState(null);
     const [loanApplications, setLoanApplications] = useState([]);
     const [businessApplications, setBusinessApplications] = useState([]);
+    const [pendingGuarantees, setPendingGuarantees] = useState(0);
     const [profilePhotoUrl, setProfilePhotoUrl] = useState("");
     const [photoBusy, setPhotoBusy] = useState(false);
     const [photoMessage, setPhotoMessage] = useState("");
@@ -22,14 +23,16 @@ function MemberPortalDashboard() {
         setLoading(true);
         setError("");
         try {
-            const [portalResponse, loanResponse, businessResponse] = await Promise.all([
+            const [portalResponse, loanResponse, businessResponse, guaranteesResponse] = await Promise.all([
                 memberApi.get("/me"),
                 memberApi.get("/loans/applications"),
                 memberApi.get("/business/applications"),
+                memberApi.get("/guarantees"),
             ]);
             setPortal(portalResponse.data.portal);
             setLoanApplications(loanResponse.data.applications || []);
             setBusinessApplications(businessResponse.data.applications || []);
+            setPendingGuarantees((guaranteesResponse.data.guarantees || []).filter(item => item.status === "pending").length);
             if (portalResponse.data.portal.profile.hasProfilePhoto) {
                 try {
                     const photoResponse = await memberApi.get("/profile/photo", { responseType: "blob" });
@@ -173,6 +176,8 @@ function MemberPortalDashboard() {
                         <button type="button" onClick={() => navigate("/member/business")}><span>Request a business</span><small>Submit and track cooperative goods</small></button>
                         <button type="button" onClick={() => navigate("/member/contribution")}><span>Set contribution sharing</span><small>Authorize your monthly allocation</small></button>
                         <button type="button" onClick={() => navigate("/member/transactions")}><span>My transactions</span><small>View allocations and download receipts</small></button>
+                        <button type="button" onClick={() => navigate("/member/guarantees")}><span>Guarantee requests{pendingGuarantees ? ` (${pendingGuarantees} new)` : ""}</span><small>Accept or decline requests securely</small></button>
+                        <button type="button" onClick={() => navigate("/member/security-pin")}><span>Transaction PIN</span><small>Set or change your authorization PIN</small></button>
                     </div>
                 </section>
 

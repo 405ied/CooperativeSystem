@@ -11,8 +11,96 @@ const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
 const { authenticateMember } = require("../middleware/memberAuth");
 const { getMemberEligibility } = require("../services/eligibility");
+const { PIN_PATTERN, setMemberPin, verifyMemberPin } = require("../services/memberPin");
 
 const router = express.Router();
+
+router.get("/security/pin-status", authenticateMember, async (req, res) => {
+    try {
+        const [rows] = await pool.query(`SELECT transaction_pin_hash IS NOT NULL AS pin_set,
+            pin_locked_until FROM member_portal_accounts WHERE member_portal_account_id = ?`,
+        [req.member.portalAccountId]);
+        return res.json({ success: true, pinSet: Boolean(rows[0]?.pin_set), pinLockedUntil: rows[0]?.pin_locked_until || null });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Unable to load transaction PIN status." });
+    }
+});
+
+router.post("/security/pin", authenticateMember, async (req, res) => {
+    if (req.member.mustChangePassword) return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
+    const { currentPassword, pin, confirmPin } = req.body || {};
+    if (String(pin || "") !== String(confirmPin || "") || !PIN_PATTERN.test(String(pin || ""))) {
+        return res.status(400).json({ success: false, message: "Enter the same 4 to 6 digit PIN twice." });
+    }
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [rows] = await connection.query("SELECT password_hash FROM member_portal_accounts WHERE member_portal_account_id = ? FOR UPDATE", [req.member.portalAccountId]);
+        if (!rows.length || !(await bcrypt.compare(String(currentPassword || ""), rows[0].password_hash))) {
+            await connection.rollback();
+            return res.status(401).json({ success: false, message: "Your current login password is incorrect." });
+        }
+        await setMemberPin(connection, req.member.portalAccountId, String(pin));
+        await connection.commit();
+        return res.json({ success: true, message: "Transaction PIN saved securely." });
+    } catch (error) {
+        await connection.rollback();
+        return res.status(error.status || 500).json({ success: false, message: error.message || "Unable to save transaction PIN." });
+    } finally { connection.release(); }
+});
+
+router.get("/guarantees", authenticateMember, async (req, res) => {
+    try {
+        const [rows] = await pool.query(`SELECT lag.loan_application_guarantor_id AS request_id,
+            lag.status, lag.requested_at, lag.responded_at, lag.liability_declaration,
+            app.application_no, app.requested_amount, app.requested_tenure_months, app.purpose,
+            fp.product_name, m.membership_no AS applicant_membership_no,
+            CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) AS applicant_name
+            FROM loan_application_guarantors lag
+            JOIN financing_applications app ON app.application_id = lag.application_id
+            JOIN financing_products fp ON fp.product_id = app.product_id
+            JOIN members m ON m.member_id = app.member_id
+            WHERE lag.guarantor_member_id = ? ORDER BY lag.requested_at DESC`, [req.member.memberId]);
+        return res.json({ success: true, guarantees: rows.map(row => ({
+            requestId: row.request_id, status: row.status, requestedAt: row.requested_at, respondedAt: row.responded_at,
+            liabilityDeclaration: row.liability_declaration, applicationNo: row.application_no,
+            requestedAmount: Number(row.requested_amount), requestedTenureMonths: Number(row.requested_tenure_months),
+            purpose: row.purpose, productName: row.product_name, applicantMembershipNo: row.applicant_membership_no,
+            applicantName: row.applicant_name
+        })) });
+    } catch (error) { return res.status(500).json({ success: false, message: "Unable to load guarantee requests." }); }
+});
+
+router.post("/guarantees/:requestId/respond", authenticateMember, async (req, res) => {
+    const decision = String(req.body?.decision || "").toLowerCase();
+    if (!['accepted', 'declined'].includes(decision)) return res.status(400).json({ success: false, message: "Choose accept or decline." });
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        await verifyMemberPin(connection, req.member.portalAccountId, req.body?.transactionPin);
+        const [requests] = await connection.query(`SELECT loan_application_guarantor_id, application_id, status
+            FROM loan_application_guarantors WHERE loan_application_guarantor_id = ? AND guarantor_member_id = ? FOR UPDATE`,
+        [Number(req.params.requestId), req.member.memberId]);
+        if (!requests.length) { await connection.rollback(); return res.status(404).json({ success: false, message: "Guarantee request not found." }); }
+        if (requests[0].status !== 'pending') { await connection.rollback(); return res.status(409).json({ success: false, message: "This guarantee request has already been answered." }); }
+        await connection.query(`UPDATE loan_application_guarantors SET status = ?, responded_at = NOW(), response_ip = ?, response_user_agent = ?
+            WHERE loan_application_guarantor_id = ?`, [decision, req.ip, String(req.get('user-agent') || '').slice(0,255), requests[0].loan_application_guarantor_id]);
+        if (decision === 'declined') {
+            await connection.query("UPDATE financing_applications SET status = 'guarantor_declined' WHERE application_id = ? AND status = 'awaiting_guarantors'", [requests[0].application_id]);
+        } else {
+            const [counts] = await connection.query(`SELECT SUM(status='accepted') AS accepted_count, SUM(status='declined') AS declined_count
+                FROM loan_application_guarantors WHERE application_id = ?`, [requests[0].application_id]);
+            if (Number(counts[0].accepted_count) === 2 && Number(counts[0].declined_count) === 0) {
+                await connection.query("UPDATE financing_applications SET status = 'submitted' WHERE application_id = ? AND status = 'awaiting_guarantors'", [requests[0].application_id]);
+            }
+        }
+        await connection.commit();
+        return res.json({ success: true, message: decision === 'accepted' ? "Guarantee accepted and recorded." : "Guarantee declined and the applicant will need to make a new request." });
+    } catch (error) {
+        if ([401, 423].includes(error.status)) await connection.commit(); else await connection.rollback();
+        return res.status(error.status || 500).json({ success: false, code: error.code, message: error.message || "Unable to record your response." });
+    } finally { connection.release(); }
+});
 
 const formatLocalDate = (date) => {
     const year = date.getFullYear();
@@ -496,6 +584,18 @@ router.get("/loans/applications", authenticateMember, async (req, res) => {
               AND app.status <> 'cancelled'
             ORDER BY app.application_date DESC, app.application_id DESC
         `, [req.member.memberId]);
+        const applicationIds = rows.map(row => row.application_id);
+        let guarantorsByApplication = {};
+        if (applicationIds.length) {
+            const [guarantorRows] = await pool.query(`SELECT lag.application_id, lag.status,
+                m.membership_no, CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) AS full_name
+                FROM loan_application_guarantors lag JOIN members m ON m.member_id = lag.guarantor_member_id
+                WHERE lag.application_id IN (?) ORDER BY lag.guarantor_position`, [applicationIds]);
+            guarantorsByApplication = guarantorRows.reduce((grouped, item) => {
+                (grouped[item.application_id] ||= []).push({ membershipNo: item.membership_no, fullName: item.full_name, status: item.status });
+                return grouped;
+            }, {});
+        }
         return res.json({
             success: true,
             applications: rows.map(row => ({
@@ -516,6 +616,7 @@ router.get("/loans/applications", authenticateMember, async (req, res) => {
                 financingStatus: row.financing_status,
                 statementMonths: Number(row.statement_months || 0),
                 requiredStatementMonths: row.product_code === "QH-001" ? 3 : 0
+                ,guarantors: guarantorsByApplication[row.application_id] || []
             }))
         });
     } catch (error) {
@@ -580,6 +681,7 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
         const requestedAmount = Number(requestBody.amount);
         const requestedTenure = Number(requestBody.tenureMonths);
         const purpose = String(requestBody.purpose || "").trim();
+        const guarantorNumbers = [requestBody.guarantorOne, requestBody.guarantorTwo].map(value => String(value || "").trim());
 
         if (!productCode || !Number.isFinite(requestedAmount) || requestedAmount <= 0 ||
             !Number.isInteger(requestedTenure) || !purpose) {
@@ -591,6 +693,28 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
             await connection.rollback();
             removeUploadedFile();
             return res.status(400).json({ success: false, message: "Purpose cannot exceed 255 characters." });
+        }
+        if (!guarantorNumbers[0] || !guarantorNumbers[1] || guarantorNumbers[0].toLowerCase() === guarantorNumbers[1].toLowerCase()) {
+            await connection.rollback(); removeUploadedFile();
+            return res.status(400).json({ success: false, message: "Enter two different cooperative membership numbers as guarantors." });
+        }
+
+        await verifyMemberPin(connection, req.member.portalAccountId, requestBody.transactionPin);
+        const [guarantors] = await connection.query(`SELECT DISTINCT m.member_id, m.membership_no,
+            mpa.transaction_pin_hash, mpa.status AS portal_status
+            FROM members m
+            LEFT JOIN member_membership_aliases mma ON mma.member_id = m.member_id
+            JOIN member_portal_accounts mpa ON mpa.member_id = m.member_id
+            WHERE (LOWER(m.membership_no) IN (?, ?) OR LOWER(mma.membership_no_alias) IN (?, ?))
+              AND m.status = 'active'`, [...guarantorNumbers.map(v => v.toLowerCase()), ...guarantorNumbers.map(v => v.toLowerCase())]);
+        const uniqueGuarantors = [...new Map(guarantors.map(item => [Number(item.member_id), item])).values()];
+        if (uniqueGuarantors.length !== 2 || uniqueGuarantors.some(item => Number(item.member_id) === Number(memberId))) {
+            await connection.rollback(); removeUploadedFile();
+            return res.status(400).json({ success: false, message: "Both guarantors must be two other active cooperative members with portal access." });
+        }
+        if (uniqueGuarantors.some(item => item.portal_status !== 'active' || !item.transaction_pin_hash)) {
+            await connection.rollback(); removeUploadedFile();
+            return res.status(409).json({ success: false, message: "Each guarantor must activate the member portal and set a transaction PIN before being selected." });
         }
 
         const [products] = await connection.query(`
@@ -645,13 +769,19 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
 
         const prefix = product.product_code === "CL-001" ? "COMP" : "LOAN";
         const applicationNo = `${prefix}-${Date.now()}-${memberId}`;
-        const initialStatus = "submitted";
+        const initialStatus = "awaiting_guarantors";
         const [result] = await connection.query(`
             INSERT INTO financing_applications
                 (member_id, product_id, application_no, requested_amount,
-                 requested_tenure_months, purpose, application_date, status)
-            VALUES (?, ?, ?, ?, ?, ?, CURDATE(), ?)
+                 requested_tenure_months, purpose, application_date, status, requires_guarantors)
+            VALUES (?, ?, ?, ?, ?, ?, CURDATE(), ?, 1)
         `, [memberId, product.product_id, applicationNo, requestedAmount, requestedTenure, purpose, initialStatus]);
+        const declaration = "I voluntarily guarantee this loan and accept liability under the cooperative rules if the applicant defaults.";
+        for (let index = 0; index < uniqueGuarantors.length; index += 1) {
+            await connection.query(`INSERT INTO loan_application_guarantors
+                (application_id, guarantor_member_id, guarantor_position, liability_declaration)
+                VALUES (?, ?, ?, ?)`, [result.insertId, uniqueGuarantors[index].member_id, index + 1, declaration]);
+        }
         if (product.product_code === "QH-001") {
             await connection.query(`
                 INSERT INTO documents
@@ -665,9 +795,7 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
         committed = true;
         return res.status(201).json({
             success: true,
-            message: product.product_code === "CL-001"
-                ? "Compassion Loan application submitted. Target processing time is within 24 hours."
-                : "Normal Loan application and combined three-month salary-account statement submitted for cooperative review.",
+            message: "Application saved and sent to both guarantors. It will reach cooperative officials after both guarantors accept.",
             application: {
                 applicationId: result.insertId,
                 applicationNo,
