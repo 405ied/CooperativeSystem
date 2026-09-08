@@ -12,6 +12,34 @@ function getTransport() {
 }
 
 async function sendPasswordResetEmail({ to, name, resetUrl }) {
+    if (String(process.env.BREVO_API_KEY || "").trim()) {
+        const senderEmail = String(process.env.BREVO_FROM_EMAIL || process.env.SMTP_USER || "").trim();
+        const senderName = String(process.env.BREVO_FROM_NAME || "NIS Al-Ameen Cooperative").trim();
+        if (!senderEmail) {
+            const error = new Error("Brevo sender email is not configured.");
+            error.code = "EMAIL_NOT_CONFIGURED";
+            throw error;
+        }
+        const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+            method: "POST",
+            headers: {
+                accept: "application/json",
+                "api-key": process.env.BREVO_API_KEY,
+                "content-type": "application/json",
+            },
+            body: JSON.stringify({
+                sender: { name: senderName, email: senderEmail },
+                to: [{ email: to, name: name || undefined }],
+                subject: "Reset your NIS Al-Ameen Cooperative password",
+                textContent: `Hello ${name || "member"},\n\nUse this secure link to reset your password within 30 minutes:\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
+            }),
+        });
+        if (!response.ok) {
+            const detail = await response.text();
+            throw new Error(`Brevo email request failed (${response.status}): ${detail.slice(0, 300)}`);
+        }
+        return;
+    }
     const transport = getTransport();
     if (!transport) {
         const error = new Error("Password recovery email is not configured yet. Contact the cooperative administrator.");
