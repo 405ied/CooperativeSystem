@@ -67,6 +67,7 @@ function MemberPortalLogin() {
                 </form>
 
                 <p className="member-login-help">
+                    <Link to="/member/forgot-password">Forgot password?</Link><br />
                     Need portal access? Contact the cooperative office.
                 </p>
                 <Link className="member-staff-link" to="/login">Staff sign in</Link>

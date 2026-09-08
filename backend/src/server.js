@@ -56,6 +56,7 @@ const historicalImportRoutes = require("./routes/historicalImports");
 const externalBusinessRoutes = require("./routes/externalBusiness");
 const memberPortalRoutes = require("./routes/memberPortal");
 const openingBalanceRoutes = require("./routes/openingBalances");
+const passwordRecoveryRoutes = require("./routes/passwordRecovery");
 
 app.get("/", (req, res) => {
     res.json({
@@ -101,6 +102,7 @@ app.use("/api/reports/historical-imports", historicalImportRoutes);
 app.use("/api/external-business", externalBusinessRoutes);
 app.use("/api/member-portal", memberPortalRoutes);
 app.use("/api/opening-balances", openingBalanceRoutes);
+app.use("/api/password-recovery", passwordRecoveryRoutes);
 
 const frontendDist = path.resolve(__dirname, "../../frontend/dist");
 if (fs.existsSync(frontendDist)) {

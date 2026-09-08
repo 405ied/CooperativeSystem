@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import api from "../api/api";
 
 function Login() {
@@ -111,6 +111,7 @@ function Login() {
                     </p>
                 )}
             </form>
+            <p><Link to="/forgot-password">Forgot password?</Link></p>
         </div>
     );
 }

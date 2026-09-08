@@ -32,6 +32,8 @@ import MemberContributionInstruction from "./pages/MemberContributionInstruction
 import MemberTransactions from "./pages/MemberTransactions";
 import MemberSecurityPin from "./pages/MemberSecurityPin";
 import MemberGuarantees from "./pages/MemberGuarantees";
+import ForgotPassword from "./pages/ForgotPassword";
+import ResetPassword from "./pages/ResetPassword";
 
 function ProtectedRoute({ children }) {
     const token = localStorage.getItem("token");
@@ -54,6 +56,9 @@ function App() {
                     path="/login"
                     element={<Login />}
                 />
+                <Route path="/forgot-password" element={<ForgotPassword accountType="staff" />} />
+                <Route path="/member/forgot-password" element={<ForgotPassword accountType="member" />} />
+                <Route path="/reset-password" element={<ResetPassword />} />
                 <Route path="/change-password" element={<ProtectedRoute><StaffChangePassword /></ProtectedRoute>} />
                 <Route path="/member/login" element={<MemberPortalLogin />} />
                 <Route
