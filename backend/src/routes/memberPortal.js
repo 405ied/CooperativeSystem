@@ -51,16 +51,16 @@ router.post("/security/pin", authenticateMember, async (req, res) => {
 
 router.get("/guarantees", authenticateMember, async (req, res) => {
     try {
-        const [rows] = await pool.query(`SELECT lag.loan_application_guarantor_id AS request_id,
-            lag.status, lag.requested_at, lag.responded_at, lag.liability_declaration,
+        const [rows] = await pool.query(`SELECT guarantor_request.loan_application_guarantor_id AS request_id,
+            guarantor_request.status, guarantor_request.requested_at, guarantor_request.responded_at, guarantor_request.liability_declaration,
             app.application_no, app.requested_amount, app.requested_tenure_months, app.purpose,
             fp.product_name, m.membership_no AS applicant_membership_no,
             CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) AS applicant_name
-            FROM loan_application_guarantors lag
-            JOIN financing_applications app ON app.application_id = lag.application_id
+            FROM loan_application_guarantors guarantor_request
+            JOIN financing_applications app ON app.application_id = guarantor_request.application_id
             JOIN financing_products fp ON fp.product_id = app.product_id
             JOIN members m ON m.member_id = app.member_id
-            WHERE lag.guarantor_member_id = ? ORDER BY lag.requested_at DESC`, [req.member.memberId]);
+            WHERE guarantor_request.guarantor_member_id = ? ORDER BY guarantor_request.requested_at DESC`, [req.member.memberId]);
         return res.json({ success: true, guarantees: rows.map(row => ({
             requestId: row.request_id, status: row.status, requestedAt: row.requested_at, respondedAt: row.responded_at,
             liabilityDeclaration: row.liability_declaration, applicationNo: row.application_no,
@@ -587,10 +587,10 @@ router.get("/loans/applications", authenticateMember, async (req, res) => {
         const applicationIds = rows.map(row => row.application_id);
         let guarantorsByApplication = {};
         if (applicationIds.length) {
-            const [guarantorRows] = await pool.query(`SELECT lag.application_id, lag.status,
+            const [guarantorRows] = await pool.query(`SELECT guarantor_request.application_id, guarantor_request.status,
                 m.membership_no, CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) AS full_name
-                FROM loan_application_guarantors lag JOIN members m ON m.member_id = lag.guarantor_member_id
-                WHERE lag.application_id IN (?) ORDER BY lag.guarantor_position`, [applicationIds]);
+                FROM loan_application_guarantors guarantor_request JOIN members m ON m.member_id = guarantor_request.guarantor_member_id
+                WHERE guarantor_request.application_id IN (?) ORDER BY guarantor_request.guarantor_position`, [applicationIds]);
             guarantorsByApplication = guarantorRows.reduce((grouped, item) => {
                 (grouped[item.application_id] ||= []).push({ membershipNo: item.membership_no, fullName: item.full_name, status: item.status });
                 return grouped;
