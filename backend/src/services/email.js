@@ -12,7 +12,8 @@ function getTransport() {
 }
 
 async function sendPasswordResetEmail({ to, name, resetUrl }) {
-    if (String(process.env.BREVO_API_KEY || "").trim()) {
+    const brevoApiKey = String(process.env.BREVO_API_KEY || "").trim();
+    if (brevoApiKey) {
         const senderEmail = String(process.env.BREVO_FROM_EMAIL || process.env.SMTP_USER || "").trim();
         const senderName = String(process.env.BREVO_FROM_NAME || "NIS Al-Ameen Cooperative").trim();
         if (!senderEmail) {
@@ -24,7 +25,7 @@ async function sendPasswordResetEmail({ to, name, resetUrl }) {
             method: "POST",
             headers: {
                 accept: "application/json",
-                "api-key": process.env.BREVO_API_KEY,
+                "api-key": brevoApiKey,
                 "content-type": "application/json",
             },
             body: JSON.stringify({
