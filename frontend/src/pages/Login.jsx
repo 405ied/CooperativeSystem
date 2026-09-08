@@ -43,7 +43,7 @@ function Login() {
                 );
             }
 
-            navigate("/dashboard");
+            navigate(data.user?.mustChangePassword ? "/change-password" : "/dashboard");
 
         } catch (error) {
 

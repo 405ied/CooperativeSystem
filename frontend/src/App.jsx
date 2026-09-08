@@ -6,6 +6,7 @@ import {
 } from "react-router-dom";
 
 import Login from "./pages/Login";
+import StaffChangePassword from "./pages/StaffChangePassword";
 import Dashboard from "./pages/Dashboard";
 import Members from "./pages/Members";
 import MemberDetails from "./pages/MemberDetails";
@@ -51,6 +52,7 @@ function App() {
                     path="/login"
                     element={<Login />}
                 />
+                <Route path="/change-password" element={<ProtectedRoute><StaffChangePassword /></ProtectedRoute>} />
                 <Route path="/member/login" element={<MemberPortalLogin />} />
                 <Route
                     path="/member/change-password"
