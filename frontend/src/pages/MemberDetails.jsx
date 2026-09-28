@@ -317,9 +317,6 @@ const saveEligibility =
         history.endingObligations;
 
 
-    const pdfUrl =
-        `http://localhost:5000/api/reports/members/${memberId}/account-history/pdf`;
-
 
     return (
         <DashboardLayout>
