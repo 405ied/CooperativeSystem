@@ -3780,11 +3780,14 @@ router.get(
              * all accounting calculations.
              */
 
-            const port =
-                process.env.PORT || 5000;
+            const internalApiBaseUrl =
+                String(
+                    process.env.INTERNAL_API_BASE_URL ||
+                    `http://127.0.0.1:${process.env.PORT || 5000}`
+                ).replace(/\/$/, "");
 
             const statementUrl =
-                `http://127.0.0.1:${port}` +
+                `${internalApiBaseUrl}` +
                 `/api/reports/members/${memberId}` +
                 `/periods/${periodId}` +
                 `/account-statement`;
@@ -7336,8 +7339,11 @@ router.get(
             |--------------------------------------------------------------------------
             */
 
-            const port =
-                process.env.PORT || 5000;
+            const internalApiBaseUrl =
+                String(
+                    process.env.INTERNAL_API_BASE_URL ||
+                    `http://127.0.0.1:${process.env.PORT || 5000}`
+                ).replace(/\/$/, "");
 
             const queryParams =
                 new URLSearchParams();
@@ -7368,7 +7374,7 @@ router.get(
 
 
             const historyUrl =
-                `http://127.0.0.1:${port}` +
+                `${internalApiBaseUrl}` +
                 `/api/reports/members/${memberId}` +
                 `/account-history` +
                 (
