@@ -7492,1030 +7492,184 @@ router.get(
             |--------------------------------------------------------------------------
             */
 
-            const doc =
-                new PDFDocument({
-                    size:
-                        "A4",
-
-                    margin:
-                        40,
-
-                    info: {
-                        Title:
-                            `Account History - ${history.member.memberName}`,
-
-                        Author:
-                            "NIS Al-Ameen Interest-Free Multipurpose Cooperative Society"
-                    }
-                });
-
-
+            const doc = new PDFDocument({
+                size: "A4", margin: 36, bufferPages: true,
+                info: {
+                    Title: `Account History - ${history.member.memberName}`,
+                    Author: "NIS Al-Ameen Interest-Free Multipurpose Cooperative Society"
+                }
+            });
             doc.pipe(res);
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | 5. HEADER
-            |--------------------------------------------------------------------------
-            */
-
-            doc
-                .font("Helvetica-Bold")
-                .fontSize(15)
-                .text(
-                    "NIS AL-AMEEN INTEREST-FREE",
-                    {
-                        align:
-                            "center"
-                    }
-                );
-
-
-            doc
-                .fontSize(12)
-                .text(
-                    "MULTIPURPOSE COOPERATIVE SOCIETY",
-                    {
-                        align:
-                            "center"
-                    }
-                );
-
-
-            doc
-                .moveDown(0.4)
-                .fontSize(11)
-                .text(
-                    "MEMBER MULTI-PERIOD ACCOUNT HISTORY",
-                    {
-                        align:
-                            "center"
-                    }
-                );
-
-
-            doc
-                .moveDown(0.3)
-                .font("Helvetica")
-                .fontSize(9)
-                .text(
-                    `${history.range.fromPeriodName} to ${history.range.toPeriodName}`,
-                    {
-                        align:
-                            "center"
-                    }
-                );
-
-
-            doc.moveDown(1.2);
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | 6. MEMBER DETAILS
-            |--------------------------------------------------------------------------
-            */
-
-            doc
-                .font("Helvetica-Bold")
-                .fontSize(10)
-                .text(
-                    "Member Details"
-                );
-
-
-            doc.moveDown(0.3);
-
-
-            doc
-                .font("Helvetica")
-                .fontSize(9);
-
-
-            doc.text(
-                `Membership No: ${safe(
-                    history.member.membershipNo
-                )}`
-            );
-
-
-            doc.text(
-                `Member Name: ${safe(
-                    history.member.memberName
-                )}`
-            );
-
-
-            doc.text(
-                `Rank: ${safe(
-                    history.member.rankName
-                )}`
-            );
-
-
-            doc.moveDown();
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | 7. OPENING BALANCES
-            |--------------------------------------------------------------------------
-            */
-
-            doc
-                .font("Helvetica-Bold")
-                .fontSize(10)
-                .text(
-                    "Opening Balances"
-                );
-
-
-            doc
-                .moveDown(0.3)
-                .font("Helvetica")
-                .fontSize(9);
-
-
-            doc.text(
-                `Ordinary Savings: ${money(
-                    history.openingBalances
-                        .ordinarySavings
-                )}`
-            );
-
-
-            doc.text(
-                `Target Savings: ${money(
-                    history.openingBalances
-                        .targetSavings
-                )}`
-            );
-
-
-            doc.text(
-                `Share Capital: ${money(
-                    history.openingBalances
-                        .shareCapital
-                )}`
-            );
-
-
-            doc.moveDown(1);
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | 8. PERIOD SUMMARY TABLE
-            |--------------------------------------------------------------------------
-            */
-
-            doc
-                .font("Helvetica-Bold")
-                .fontSize(10)
-                .text(
-                    "Period-by-Period Summary"
-                );
-
-
-            doc.moveDown(0.4);
-
-
-            const columns = {
-                period: 40,
-                received: 130,
-                dev: 205,
-                loan: 265,
-                business: 330,
-                target: 405,
-                ordinary: 470
+            const left = 36;
+            const width = doc.page.width - 72;
+            const gap = 14;
+            const half = (width - gap) / 2;
+            const bottom = doc.page.height - 54;
+            const bodySize = 9;
+            const measure = (text, w, bold = false, size = bodySize) => {
+                doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(size);
+                return doc.heightOfString(safe(text), { width: w });
             };
-
-
-            const rowHeight =
-                20;
-
-
-            function drawPeriodHeader() {
-
-                const y =
-                    doc.y;
-
-
-                doc
-                    .font("Helvetica-Bold")
-                    .fontSize(7);
-
-
-                doc.text(
-                    "Period",
-                    columns.period,
-                    y,
-                    {
-                        width: 85
-                    }
-                );
-
-
-                doc.text(
-                    "Received",
-                    columns.received,
-                    y,
-                    {
-                        width: 70,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    "Dev Levy",
-                    columns.dev,
-                    y,
-                    {
-                        width: 55,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    "Loan",
-                    columns.loan,
-                    y,
-                    {
-                        width: 60,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    "Business",
-                    columns.business,
-                    y,
-                    {
-                        width: 70,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    "Target",
-                    columns.target,
-                    y,
-                    {
-                        width: 60,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    "Ordinary",
-                    columns.ordinary,
-                    y,
-                    {
-                        width: 70,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc
-                    .moveTo(
-                        40,
-                        y + 12
-                    )
-                    .lineTo(
-                        555,
-                        y + 12
-                    )
-                    .stroke();
-
-
-                doc.y =
-                    y + rowHeight;
+            const write = (text, x, y, w, bold = false, size = bodySize, align = "left") => {
+                doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(size)
+                    .fillColor("#172b3a").text(safe(text), x, y, { width: w, align });
+            };
+            function ensureSpace(height) {
+                if (doc.y + height <= bottom) return false;
+                doc.addPage();
+                write("MEMBER ACCOUNT HISTORY - continued", left, 36, width, true, 8);
+                doc.y = 54;
+                return true;
             }
-
-
-            drawPeriodHeader();
-
-
-            doc
-                .font("Helvetica")
-                .fontSize(7);
-
-
-            for (
-                const period of
-                history.periods
-            ) {
-
-                if (
-                    doc.y > 720
-                ) {
-
-                    doc.addPage();
-
-                    drawPeriodHeader();
-
-                    doc
-                        .font("Helvetica")
-                        .fontSize(7);
+            const balances = b => [
+                ["Ordinary Savings", money(b.ordinarySavings)],
+                ["Target Savings", money(b.targetSavings)],
+                ["Share Capital", money(b.shareCapital)]
+            ];
+            const activity = a => [
+                ["Total Received", money(a.totalReceived)],
+                ["Development Levy", money(a.developmentLevy)],
+                ["Feasibility/Fine Levy", money(a.feasibilityLevy)],
+                ["Normal Loan Repayment", money(a.normalLoanRepayment)],
+                ["Compassion Loan Repayment", money(a.compassionLoanRepayment)],
+                ["Internal Business Repayment", money(a.internalBusinessRepayment)],
+                ["Target Savings", money(a.targetSavings)],
+                ["Ordinary Savings", money(a.ordinarySavings)],
+                ["Share Capital", money(a.shareCapital)]
+            ];
+            const obligations = o => [
+                ["Normal Loan", money(o.normalLoan)],
+                ["Compassion Loan", money(o.compassionLoan)],
+                ["Internal Business", money(o.internalBusiness)],
+                ["Development Levy Arrears", money(o.developmentLevy)],
+                ["Total Outstanding", money(o.total)]
+            ];
+            // Measure both columns before drawing, including wrapped labels and amounts.
+            const rowHeight = row => row ? Math.max(
+                measure(row[0], half * 0.58 - 6),
+                measure(row[1], half * 0.42)
+            ) + 3 : 0;
+            function pairHeight(titles, rows) {
+                return Math.max(...titles.map(t => measure(t, half, true))) + 7 +
+                    Array.from({ length: Math.max(...rows.map(r => r.length)) }, (_, i) =>
+                        Math.max(...rows.map(r => rowHeight(r[i])))).reduce((a, b) => a + b, 0) + 8;
+            }
+            function pair(titles, rows) {
+                ensureSpace(pairHeight(titles, rows));
+                let y = doc.y;
+                titles.forEach((t, i) => write(t, left + i * (half + gap), y, half, true));
+                y += Math.max(...titles.map(t => measure(t, half, true))) + 7;
+                for (let i = 0; i < Math.max(...rows.map(r => r.length)); i++) {
+                    const h = Math.max(...rows.map(r => rowHeight(r[i])));
+                    doc.y = y;
+                    if (ensureSpace(h + 8)) {
+                        y = doc.y;
+                        titles.forEach((t, c) => write(t + " (continued)", left + c * (half + gap), y, half, true));
+                        y += Math.max(...titles.map(t => measure(t + " (continued)", half, true))) + 7;
+                    }
+                    rows.forEach((r, c) => {
+                        if (!r[i]) return;
+                        const x = left + c * (half + gap);
+                        const bold = r[i][0] === "Total Outstanding";
+                        write(r[i][0], x, y, half * 0.58 - 6, bold);
+                        write(r[i][1], x + half * 0.58, y, half * 0.42, bold, bodySize, "right");
+                    });
+                    y += h;
                 }
-
-
-                const y =
-                    doc.y;
-
-
-                const totalLoanRepayment =
-                    Number(
-                        period.activity
-                            .normalLoanRepayment || 0
-                    ) +
-                    Number(
-                        period.activity
-                            .compassionLoanRepayment || 0
-                    );
-
-
-                doc.text(
-                    safe(
-                        period.periodName
-                    ),
-                    columns.period,
-                    y,
-                    {
-                        width: 85
-                    }
-                );
-
-
-                doc.text(
-                    money(
-                        period.activity
-                            .totalReceived
-                    ),
-                    columns.received,
-                    y,
-                    {
-                        width: 70,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    money(
-                        period.activity
-                            .developmentLevy
-                    ),
-                    columns.dev,
-                    y,
-                    {
-                        width: 55,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    money(
-                        totalLoanRepayment
-                    ),
-                    columns.loan,
-                    y,
-                    {
-                        width: 60,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    money(
-                        period.activity
-                            .internalBusinessRepayment
-                    ),
-                    columns.business,
-                    y,
-                    {
-                        width: 70,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    money(
-                        period.activity
-                            .targetSavings
-                    ),
-                    columns.target,
-                    y,
-                    {
-                        width: 60,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.text(
-                    money(
-                        period.activity
-                            .ordinarySavings
-                    ),
-                    columns.ordinary,
-                    y,
-                    {
-                        width: 70,
-                        align:
-                            "right"
-                    }
-                );
-
-
-                doc.y =
-                    y + rowHeight;
+                doc.x = left;
+                doc.y = y + 8;
             }
 
+            write("NIS AL-AMEEN INTEREST-FREE", left, 36, width, true, 13, "center");
+            write("MULTIPURPOSE COOPERATIVE SOCIETY", left, 53, width, true, 11, "center");
+            write("MEMBER MULTI-PERIOD ACCOUNT HISTORY", left, 70, width, true, 10, "center");
+            write(`${history.range.fromPeriodName} to ${history.range.toPeriodName}`, left, 85, width, false, 9, "center");
+            doc.y += 10;
+            pair(["Member Details", ""], [[
+                ["Membership No", safe(history.member.membershipNo)],
+                ["Member Name", safe(history.member.memberName)]
+            ], [["Rank", safe(history.member.rankName)]]]);
+            pair(["Opening Balances", "Closing Balances"], [balances(history.openingBalances), balances(history.closingBalances)]);
 
-            doc.moveDown(1);
+            const tableWidths = [85, 78, 69, 70, 76, 72, width - 450];
+            const tableTitles = ["Period", "Received", "Dev Levy", "Loan", "Business", "Target", "Ordinary"];
+            const tableHeight = cells => Math.max(...cells.map((v, i) => measure(v, tableWidths[i] - 6, false, 8))) + 8;
+            function tableRow(cells, header = false) {
+                const y = doc.y;
+                const h = tableHeight(cells);
+                if (header) doc.rect(left, y, width, h).fill("#eaf0f4");
+                let x = left;
+                cells.forEach((v, i) => {
+                    write(v, x + 3, y + 4, tableWidths[i] - 6, header, 8, i ? "right" : "left");
+                    x += tableWidths[i];
+                });
+                doc.y = y + h;
+                doc.x = left;
+            }
+            function summaryHeader() {
+                const y = doc.y;
+                write("Period-by-Period Summary", left, y, width, true, 10);
+                doc.y = y + 17;
+                tableRow(tableTitles, true);
+            }
+            ensureSpace(70);
+            summaryHeader();
+            for (const period of history.periods) {
+                const totalLoanRepayment = Number(period.activity.normalLoanRepayment || 0) +
+                    Number(period.activity.compassionLoanRepayment || 0);
+                const cells = [safe(period.periodName), money(period.activity.totalReceived),
+                    money(period.activity.developmentLevy), money(totalLoanRepayment),
+                    money(period.activity.internalBusinessRepayment), money(period.activity.targetSavings),
+                    money(period.activity.ordinarySavings)];
+                if (ensureSpace(tableHeight(cells))) summaryHeader();
+                tableRow(cells);
+            }
+            doc.y += 12;
+            pair(["Overall Activity", "Ending Outstanding Obligations"], [[
+                ["Periods Covered", safe(history.overallActivity.periodCount)],
+                ...activity(history.overallActivity),
+                ["Registration Fee", money(history.overallActivity.registrationFee)],
+                ["Bylaw Fee", money(history.overallActivity.bylawFee)],
+                ["Passbook Fee", money(history.overallActivity.passbookFee)]
+            ], obligations(history.endingObligations)]);
 
-
-            /*
-            |--------------------------------------------------------------------------
-            | 9. OVERALL ACTIVITY
-            |--------------------------------------------------------------------------
-            */
-
-            if (
-                doc.y > 620
-            ) {
-                doc.addPage();
+            for (const period of history.periods) {
+                const pairs = [
+                    [["Opening Balances", "Closing Balances"], [balances(period.openingBalances), balances(period.closingBalances)]],
+                    [["Activity", "Activity (continued)"], (() => {
+                        const rows = [["Receipts", safe(period.activity.receiptCount)], ...activity(period.activity)];
+                        return [rows.slice(0, 5), rows.slice(5)];
+                    })()],
+                    [["Levy Position", "Outstanding Obligations"], [[
+                        ["Development Levy Due", money(period.levies.development.due)],
+                        ["Development Levy Paid", money(period.levies.development.paid)],
+                        ["Development Levy Outstanding", money(period.levies.development.outstanding)],
+                        ["Feasibility/Fine Levy Paid", money(period.levies.feasibility.paid)]
+                    ], obligations(period.outstandingObligations)]]
+                ];
+                const title = `Period Details - ${safe(period.periodName)}`;
+                const dates = `${period.startDate} to ${period.endDate}`;
+                const headingHeight = measure(title, width, true, 10) + measure(dates, width, false, 8) + 14;
+                const blockHeight = headingHeight + pairs.reduce((sum, p) => sum + pairHeight(...p), 0);
+                // Keep a normal month together; oversized content can flow by section/row.
+                ensureSpace(blockHeight <= bottom - 54 ? blockHeight : headingHeight + pairHeight(...pairs[0]));
+                let y = doc.y;
+                doc.moveTo(left, y).lineTo(left + width, y).strokeColor("#afbdc6").stroke();
+                write(title, left, y + 6, width, true, 10);
+                y += measure(title, width, true, 10) + 8;
+                write(dates, left, y, width, false, 8);
+                doc.y = y + measure(dates, width, false, 8) + 6;
+                pairs.forEach(p => pair(...p));
             }
 
-
-            doc
-                .font("Helvetica-Bold")
-                .fontSize(10)
-                .text(
-                    "Overall Activity"
-                );
-
-
-            doc
-                .moveDown(0.3)
-                .font("Helvetica")
-                .fontSize(9);
-
-
-            doc.text(
-                `Periods Covered: ${history.overallActivity.periodCount}`
-            );
-
-
-            doc.text(
-                `Total Received: ${money(
-                    history.overallActivity
-                        .totalReceived
-                )}`
-            );
-
-
-            doc.text(
-                `Development Levy: ${money(
-                    history.overallActivity
-                        .developmentLevy
-                )}`
-            );
-
-
-            doc.text(
-                `Feasibility/Fine Levy: ${money(
-                    history.overallActivity
-                        .feasibilityLevy
-                )}`
-            );
-
-
-            doc.text(
-                `Normal Loan Repayment: ${money(
-                    history.overallActivity
-                        .normalLoanRepayment
-                )}`
-            );
-
-
-            doc.text(
-                `Compassion Loan Repayment: ${money(
-                    history.overallActivity
-                        .compassionLoanRepayment
-                )}`
-            );
-
-
-            doc.text(
-                `Internal Business Repayment: ${money(
-                    history.overallActivity
-                        .internalBusinessRepayment
-                )}`
-            );
-
-
-            doc.text(
-                `Target Savings: ${money(
-                    history.overallActivity
-                        .targetSavings
-                )}`
-            );
-
-
-            doc.text(
-                `Ordinary Savings: ${money(
-                    history.overallActivity
-                        .ordinarySavings
-                )}`
-            );
-
-
-            doc.text(
-                `Share Capital: ${money(
-                    history.overallActivity
-                        .shareCapital
-                )}`
-            );
-
-            doc.text(
-                `Registration Fee: ${money(
-                    history.overallActivity.registrationFee
-                )}`
-            );
-
-            doc.text(
-                `Bylaw Fee: ${money(
-                    history.overallActivity.bylawFee
-                )}`
-            );
-
-            doc.text(
-                `Passbook Fee: ${money(
-                    history.overallActivity.passbookFee
-                )}`
-            );
-
-
-            doc.moveDown(1);
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | 10. CLOSING BALANCES
-            |--------------------------------------------------------------------------
-            */
-
-            doc
-                .font("Helvetica-Bold")
-                .fontSize(10)
-                .text(
-                    "Closing Balances"
-                );
-
-
-            doc
-                .moveDown(0.3)
-                .font("Helvetica")
-                .fontSize(9);
-
-
-            doc.text(
-                `Ordinary Savings: ${money(
-                    history.closingBalances
-                        .ordinarySavings
-                )}`
-            );
-
-
-            doc.text(
-                `Target Savings: ${money(
-                    history.closingBalances
-                        .targetSavings
-                )}`
-            );
-
-
-            doc.text(
-                `Share Capital: ${money(
-                    history.closingBalances
-                        .shareCapital
-                )}`
-            );
-
-
-            doc.moveDown(1);
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | 11. ENDING OBLIGATIONS
-            |--------------------------------------------------------------------------
-            */
-
-            doc
-                .font("Helvetica-Bold")
-                .fontSize(10)
-                .text(
-                    "Ending Outstanding Obligations"
-                );
-
-
-            doc
-                .moveDown(0.3)
-                .font("Helvetica")
-                .fontSize(9);
-
-
-            doc.text(
-                `Normal Loan: ${money(
-                    history.endingObligations
-                        .normalLoan
-                )}`
-            );
-
-
-            doc.text(
-                `Compassion Loan: ${money(
-                    history.endingObligations
-                        .compassionLoan
-                )}`
-            );
-
-
-            doc.text(
-                `Internal Business: ${money(
-                    history.endingObligations
-                        .internalBusiness
-                )}`
-            );
-
-            doc.text(
-                `Development Levy Arrears: ${money(
-                    history.endingObligations
-                        .developmentLevy
-                )}`
-            );
-
-            doc
-                .font("Helvetica-Bold")
-                .text(
-                    `Total Outstanding: ${money(
-                        history.endingObligations
-                            .total
-                    )}`
-                );
-
-
-            doc.moveDown(1.5);
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | 12. PERIOD DETAIL PAGES
-            |--------------------------------------------------------------------------
-            */
-
-            for (
-                const period of
-                history.periods
-            ) {
-
-                doc.addPage();
-
-
-                doc
-                    .font("Helvetica-Bold")
-                    .fontSize(12)
-                    .text(
-                        period.periodName,
-                        {
-                            align:
-                                "center"
-                        }
-                    );
-
-
-                doc
-                    .font("Helvetica")
-                    .fontSize(8)
-                    .text(
-                        `${period.startDate} to ${period.endDate}`,
-                        {
-                            align:
-                                "center"
-                        }
-                    );
-
-
-                doc.moveDown(1);
-
-
-                doc
-                    .font("Helvetica-Bold")
-                    .fontSize(10)
-                    .text(
-                        "Opening Balances"
-                    );
-
-
-                doc
-                    .font("Helvetica")
-                    .fontSize(9);
-
-
-                doc.text(
-                    `Ordinary Savings: ${money(
-                        period.openingBalances
-                            .ordinarySavings
-                    )}`
-                );
-
-
-                doc.text(
-                    `Target Savings: ${money(
-                        period.openingBalances
-                            .targetSavings
-                    )}`
-                );
-
-
-                doc.text(
-                    `Share Capital: ${money(
-                        period.openingBalances
-                            .shareCapital
-                    )}`
-                );
-
-
-                doc.moveDown();
-
-
-                doc
-                    .font("Helvetica-Bold")
-                    .text(
-                        "Activity"
-                    );
-
-
-                doc
-                    .font("Helvetica");
-
-
-                doc.text(
-                    `Receipts: ${period.activity.receiptCount}`
-                );
-
-
-                doc.text(
-                    `Total Received: ${money(
-                        period.activity.totalReceived
-                    )}`
-                );
-
-
-                doc.text(
-                    `Development Levy: ${money(
-                        period.activity.developmentLevy
-                    )}`
-                );
-
-
-                doc.text(
-                    `Feasibility/Fine Levy: ${money(
-                        period.activity.feasibilityLevy
-                    )}`
-                );
-
-
-                doc.text(
-                    `Normal Loan Repayment: ${money(
-                        period.activity.normalLoanRepayment
-                    )}`
-                );
-
-
-                doc.text(
-                    `Compassion Loan Repayment: ${money(
-                        period.activity.compassionLoanRepayment
-                    )}`
-                );
-
-
-                doc.text(
-                    `Internal Business Repayment: ${money(
-                        period.activity.internalBusinessRepayment
-                    )}`
-                );
-
-
-                doc.text(
-                    `Target Savings: ${money(
-                        period.activity.targetSavings
-                    )}`
-                );
-
-
-                doc.text(
-                    `Ordinary Savings: ${money(
-                        period.activity.ordinarySavings
-                    )}`
-                );
-
-
-                doc.text(
-                    `Share Capital: ${money(
-                        period.activity.shareCapital
-                    )}`
-                );
-
-
-                doc.moveDown();
-
-
-                doc
-                    .font("Helvetica-Bold")
-                    .text(
-                        "Closing Balances"
-                    );
-
-
-                doc
-                    .font("Helvetica");
-
-
-                doc.text(
-                    `Ordinary Savings: ${money(
-                        period.closingBalances
-                            .ordinarySavings
-                    )}`
-                );
-
-
-                doc.text(
-                    `Target Savings: ${money(
-                        period.closingBalances
-                            .targetSavings
-                    )}`
-                );
-
-
-                doc.text(
-                    `Share Capital: ${money(
-                        period.closingBalances
-                            .shareCapital
-                    )}`
-                );
-
-
-                doc.moveDown();
-
-
-                doc
-                    .font("Helvetica-Bold")
-                    .text(
-                        "Levy Position"
-                    );
-
-
-                doc
-                    .font("Helvetica");
-
-
-                doc.text(
-                    `Development Levy Due: ${money(
-                        period.levies
-                            .development
-                            .due
-                    )}`
-                );
-
-
-                doc.text(
-                    `Development Levy Paid: ${money(
-                        period.levies
-                            .development
-                            .paid
-                    )}`
-                );
-
-
-                doc.text(
-                    `Development Levy Outstanding: ${money(
-                        period.levies
-                            .development
-                            .outstanding
-                    )}`
-                );
-
-
-                doc.text(
-                    `Feasibility/Fine Levy: ${money(
-                        period.levies
-                            .feasibility
-                            .paid
-                    )}`
-                );
-
-
-                doc.moveDown();
-
-
-                doc
-                    .font("Helvetica-Bold")
-                    .text(
-                        "Outstanding Obligations"
-                    );
-
-
-                doc
-                    .font("Helvetica");
-
-
-                doc.text(
-                    `Normal Loan: ${money(
-                        period.outstandingObligations
-                            .normalLoan
-                    )}`
-                );
-
-
-                doc.text(
-                    `Compassion Loan: ${money(
-                        period.outstandingObligations
-                            .compassionLoan
-                    )}`
-                );
-
-
-                doc.text(
-                    `Internal Business: ${money(
-                        period.outstandingObligations
-                            .internalBusiness
-                    )}`
-                );
-
-                doc.text(
-                    `Development Levy Arrears: ${money(
-                        period
-                            .outstandingObligations
-                            .developmentLevy
-                    )}`
-                );
-
-                doc
-                    .font("Helvetica-Bold")
-                    .text(
-                        `Total Outstanding: ${money(
-                            period.outstandingObligations
-                                .total
-                        )}`
-                    );
+            const pages = doc.bufferedPageRange();
+            for (let i = pages.start; i < pages.start + pages.count; i++) {
+                doc.switchToPage(i);
+                const y = doc.page.height - 46;
+                write("Computer-generated multi-period member account history.", left, y, width - 75, false, 7);
+                write(`Page ${i + 1} of ${pages.count}`, left + width - 75, y, 75, false, 7, "right");
             }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | 13. FINAL FOOTER
-            |--------------------------------------------------------------------------
-            */
-
-            doc.moveDown(2);
-
-
-            doc
-                .font("Helvetica")
-                .fontSize(7)
-                .text(
-                    "Computer-generated multi-period member account history.",
-                    {
-                        align:
-                            "center"
-                    }
-                );
-
-
             doc.end();
 
 
