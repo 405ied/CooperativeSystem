@@ -1,0 +1,13 @@
+{
+  "createdAt": "2026-10-13T19:38:34.8641978+01:00",
+  "database": "cooperative_db",
+  "databaseFile": "cooperative_db.sql",
+  "databaseBytes": 1522477,
+  "databaseSha256": "F3F971A08CFE9B5B08A20D2827CA98284254E52E2A283637D6D55FD624518117",
+  "baselineSchemaAndRoutinesFile": "baseline-schema-and-routines.sql",
+  "baselineSchemaAndRoutinesSha256": "1A2D6728A9871BA153C796B9957A89AA6DBCEDDF5274BD06F5A61A1656A6C549",
+  "privateUploadsFile": "private-uploads.zip",
+  "privateUploadsBytes": 2082988,
+  "privateUploadsSha256": "E104BF3E6020FA07C679EA26878A5A41724EC7261DECA06E880F9A44D57BE574",
+  "containsEnvironmentFile": false
+}

@@ -9,7 +9,7 @@ const money = (value) => new Intl.NumberFormat("en-NG", {
 
 const emptyCustomer = {
     fullName: "", phone: "", email: "", address: "", occupation: "",
-    identificationType: "", identificationNo: "", contactPersonName: "",
+    identificationType: "NIN", identificationNo: "", contactPersonName: "",
     contactPersonPhone: "", contactPersonEmail: "", refereeMemberId: "",
 };
 const emptyBusiness = { customerId: "", itemDescription: "", costPrice: "", tenureMonths: "", transactionDate: "", firstDueDate: "" };
@@ -125,8 +125,8 @@ function ExternalBusiness() {
                     <label className="payment-field"><span>Email</span><input type="email" value={customer.email} onChange={(event) => setCustomer({ ...customer, email: event.target.value })} /></label>
                     <label className="payment-field loan-field-full"><span>Address</span><input value={customer.address} onChange={(event) => setCustomer({ ...customer, address: event.target.value })} /></label>
                     <label className="payment-field"><span>Occupation</span><input value={customer.occupation} onChange={(event) => setCustomer({ ...customer, occupation: event.target.value })} /></label>
-                    <label className="payment-field"><span>Identification type</span><input value={customer.identificationType} onChange={(event) => setCustomer({ ...customer, identificationType: event.target.value })} /></label>
-                    <label className="payment-field loan-field-full"><span>Identification number</span><input value={customer.identificationNo} onChange={(event) => setCustomer({ ...customer, identificationNo: event.target.value })} /></label>
+                    <label className="payment-field"><span>Means of identification</span><input value="NIN (National Identification Number)" readOnly /></label>
+                    <label className="payment-field loan-field-full"><span>NIN (National Identification Number)</span><input required inputMode="numeric" value={customer.identificationNo} onChange={(event) => setCustomer({ ...customer, identificationNo: event.target.value })} /></label>
                     <label className="payment-field loan-field-full"><span>Next of kin / contact person</span><input required value={customer.contactPersonName} onChange={(event) => setCustomer({ ...customer, contactPersonName: event.target.value })} /></label>
                     <label className="payment-field"><span>Contact-person phone</span><input value={customer.contactPersonPhone} onChange={(event) => setCustomer({ ...customer, contactPersonPhone: event.target.value })} /></label>
                     <label className="payment-field"><span>Contact-person email</span><input type="email" value={customer.contactPersonEmail} onChange={(event) => setCustomer({ ...customer, contactPersonEmail: event.target.value })} /></label>

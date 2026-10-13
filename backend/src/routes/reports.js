@@ -942,7 +942,7 @@ router.get(
             }
             /*
             |--------------------------------------------------------------------------
-            | 12. FEASIBILITY/FINE LEVY STATUS FOR THIS PERIOD
+            | 12. Fisebililah/Fine STATUS FOR THIS PERIOD
             |--------------------------------------------------------------------------
             */
 
@@ -1582,7 +1582,7 @@ router.get(
 
                 /*
                 |--------------------------------------------------------------------------
-                | 4. FEASIBILITY / FINE LEVY STATUS
+                | 4. Fisebililah/Fine STATUS
                 |--------------------------------------------------------------------------
                 */
 
@@ -3088,7 +3088,7 @@ router.get(
 
             /*
             |--------------------------------------------------------------------------
-            | 10. FEASIBILITY LEVY
+            | 10. Fisebililah/Fine
             |--------------------------------------------------------------------------
             */
 
@@ -4066,7 +4066,7 @@ router.get(
 
 
             doc.text(
-                `Target Savings: ${money(
+                `Iléya or Ramadan Savings: ${money(
                     statement.openingBalances
                         .targetSavings
                 )}`
@@ -4184,7 +4184,7 @@ router.get(
 
 
                 doc.text(
-                    "Target",
+                    "Iléya/Ramadan",
                     columns.target,
                     y,
                     {
@@ -4426,7 +4426,7 @@ router.get(
 
 
             doc.text(
-                `Feasibility/Fine Levy: ${money(
+                `Fisebililah/Fine: ${money(
                     statement.periodTotals
                         .feasibilityLevy
                 )}`
@@ -4458,7 +4458,7 @@ router.get(
 
 
             doc.text(
-                `Target Savings: ${money(
+                `Iléya or Ramadan Savings: ${money(
                     statement.periodTotals
                         .targetSavings
                 )}`
@@ -4515,7 +4515,7 @@ router.get(
 
 
             doc.text(
-                `Target Savings: ${money(
+                `Iléya or Ramadan Savings: ${money(
                     statement.closingBalances
                         .targetSavings
                 )}`
@@ -5475,7 +5475,7 @@ router.get(
                     allocation.developmentLevy
                 ],
                 [
-                    "Feasibility/Fine Levy",
+                    "Fisebililah/Fine",
                     allocation.feasibilityLevy
                 ],
                 [
@@ -5499,7 +5499,7 @@ router.get(
                     allocation.externalBusiness
                 ],
                 [
-                    "Target Savings",
+                    "Iléya or Ramadan Savings",
                     allocation.targetSavings
                 ],
                 [
@@ -6505,7 +6505,7 @@ router.get(
                 
                 /*
                 |--------------------------------------------------------------------------
-                | FEASIBILITY LEVY
+                | Fisebililah/Fine
                 |--------------------------------------------------------------------------
                 */
 
@@ -7524,17 +7524,17 @@ router.get(
             }
             const balances = b => [
                 ["Ordinary Savings", money(b.ordinarySavings)],
-                ["Target Savings", money(b.targetSavings)],
+                ["Iléya or Ramadan Savings", money(b.targetSavings)],
                 ["Share Capital", money(b.shareCapital)]
             ];
             const activity = a => [
                 ["Total Received", money(a.totalReceived)],
                 ["Development Levy", money(a.developmentLevy)],
-                ["Feasibility/Fine Levy", money(a.feasibilityLevy)],
+                ["Fisebililah/Fine", money(a.feasibilityLevy)],
                 ["Normal Loan Repayment", money(a.normalLoanRepayment)],
                 ["Compassion Loan Repayment", money(a.compassionLoanRepayment)],
                 ["Internal Business Repayment", money(a.internalBusinessRepayment)],
-                ["Target Savings", money(a.targetSavings)],
+                ["Iléya or Ramadan Savings", money(a.targetSavings)],
                 ["Ordinary Savings", money(a.ordinarySavings)],
                 ["Share Capital", money(a.shareCapital)]
             ];
@@ -7593,7 +7593,7 @@ router.get(
             pair(["Opening Balances", "Closing Balances"], [balances(history.openingBalances), balances(history.closingBalances)]);
 
             const tableWidths = [85, 78, 69, 70, 76, 72, width - 450];
-            const tableTitles = ["Period", "Received", "Dev Levy", "Loan", "Business", "Target", "Ordinary"];
+            const tableTitles = ["Period", "Received", "Dev Levy", "Loan", "Business", "Iléya/Ramadan", "Ordinary"];
             const tableHeight = cells => Math.max(...cells.map((v, i) => measure(v, tableWidths[i] - 6, false, 8))) + 8;
             function tableRow(cells, header = false) {
                 const y = doc.y;
@@ -7645,7 +7645,7 @@ router.get(
                         ["Development Levy Due", money(period.levies.development.due)],
                         ["Development Levy Paid", money(period.levies.development.paid)],
                         ["Development Levy Outstanding", money(period.levies.development.outstanding)],
-                        ["Feasibility/Fine Levy Paid", money(period.levies.feasibility.paid)]
+                        ["Fisebililah/Fine Paid", money(period.levies.feasibility.paid)]
                     ], obligations(period.outstandingObligations)]]
                 ];
                 const title = `Period Details - ${safe(period.periodName)}`;

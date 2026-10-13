@@ -521,7 +521,7 @@ router.post(
             | Development Levy accrues whether or not
             | the member pays during the period.
             |
-            | Feasibility/Fine Levy is NOT created here.
+            | Fisebililah/Fine is NOT created here.
             |
             */
 
@@ -1540,7 +1540,7 @@ router.get(
 
             /*
             |--------------------------------------------------------------------------
-            | 4. FEASIBILITY / FINE LEVY SUMMARY
+            | 4. Fisebililah/Fine SUMMARY
             |--------------------------------------------------------------------------
             */
 

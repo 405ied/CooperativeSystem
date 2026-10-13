@@ -1176,11 +1176,11 @@ router.post("/profile/photo", authenticateMember, memberPhotoUpload.single("phot
 
 const allocationLabels = {
     registration_fee: "Registration Fee", bylaw_fee: "Bylaw Fee", passbook_fee: "Passbook Fee",
-    development_levy: "Development Levy", feasibility_levy: "Feasibility/Fine Levy",
+    development_levy: "Development Levy", feasibility_levy: "Fisebililah/Fine",
     shares: "Share Capital", financing_repayment: "Loan Repayment",
     internal_business_repayment: "Internal Business Repayment",
     external_business_repayment: "External Business Repayment",
-    target_savings: "Target Savings", savings: "Ordinary Savings", admin_fee: "Administrative Fee"
+    target_savings: "Iléya or Ramadan Savings", savings: "Ordinary Savings", admin_fee: "Administrative Fee"
 };
 
 async function loadMemberReceipt(receiptId, memberId) {

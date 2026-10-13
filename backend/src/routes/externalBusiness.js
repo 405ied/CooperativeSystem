@@ -156,6 +156,9 @@ router.post("/customers", authenticateToken, manageRoles, async (req, res) => {
         if (!String(fullName || "").trim() || !String(phone || "").trim()) {
             return res.status(400).json({ success: false, message: "Customer name and phone number are required." });
         }
+        if (!String(identificationNo || "").trim()) {
+            return res.status(400).json({ success: false, message: "NIN (National Identification Number) is required." });
+        }
         if (!String(contactPersonName || "").trim() ||
             (!String(contactPersonPhone || "").trim() && !String(contactPersonEmail || "").trim())) {
             return res.status(400).json({ success: false, message: "Contact-person name and either phone number or email address are required." });
@@ -187,7 +190,7 @@ router.post("/customers", authenticateToken, manageRoles, async (req, res) => {
             customerNo, String(fullName).trim(), String(phone).trim(),
             String(email || "").trim() || null, String(address || "").trim() || null,
             String(occupation || "").trim() || null,
-            String(identificationType || "").trim() || null,
+            "NIN",
             String(identificationNo || "").trim() || null,
             String(contactPersonName).trim(), String(contactPersonPhone || "").trim() || null,
             String(contactPersonEmail || "").trim() || null, Number(refereeMemberId)

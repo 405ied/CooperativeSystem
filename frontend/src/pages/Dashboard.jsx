@@ -347,7 +347,7 @@ function Dashboard() {
 
 
                         <AllocationRow
-                            label="Feasibility/Fine Levy"
+                            label="Fisebililah/Fine"
                             value={
                                 dashboard
                                     .currentPeriodActivity
@@ -395,7 +395,7 @@ function Dashboard() {
 
 
                         <AllocationRow
-                            label="Target Savings"
+                            label="Iléya or Ramadan Savings"
                             value={
                                 dashboard
                                     .currentPeriodActivity

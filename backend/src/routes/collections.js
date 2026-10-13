@@ -16,7 +16,7 @@ const router = express.Router();
 |
 | Allocation priority:
 |
-| 1. Feasibility/Fine Levy
+| 1. Fisebililah/Fine
 | 2. Development Levy arrears
 | 3. New-member onboarding charges
 |    - Registration Fee
@@ -26,7 +26,7 @@ const router = express.Router();
 | 5. Due Internal Business installments
 | 6. Due Normal Loan installments
 | 7. Due Compassion Loan installments
-| 8. Member-directed Target Savings
+| 8. Member-directed Iléya or Ramadan Savings
 | 9. Remaining balance -> Ordinary Savings
 |
 */
@@ -867,7 +867,7 @@ const postMemberPayment = async (req, res) => {
             }                        
             /*
             |--------------------------------------------------------------------------
-            | PRIORITY 1: FEASIBILITY / FINE LEVY
+            | PRIORITY 1: Fisebililah/Fine
             |--------------------------------------------------------------------------
             |
             | ₦50 once per cooperative period.
@@ -1107,7 +1107,7 @@ if (
                 await creditGl(
                     gl["4070"],
                     feasibilityPaid,
-                    `Feasibility/Fine Levy - ${cooperativePeriod.period_name}`
+                    `Fisebililah/Fine - ${cooperativePeriod.period_name}`
                 );
             }
 
@@ -3075,7 +3075,7 @@ if (
             }
             /*
             |--------------------------------------------------------------------------
-            | PRIORITY 7: MEMBER-DIRECTED TARGET SAVINGS
+            | PRIORITY 7: MEMBER-DIRECTED Iléya or Ramadan Savings
             |--------------------------------------------------------------------------
             |
             | Member instruction is respected only after:
@@ -3122,7 +3122,7 @@ if (
 
                     gl["2020"],
 
-                    "Target Savings Contribution"
+                    "Iléya or Ramadan Savings Contribution"
                 );
             }
 
@@ -3135,7 +3135,7 @@ if (
             | Ordinary Savings is the balancing destination.
             |
             | Whatever remains after all mandatory obligations
-            | and member-directed Target Savings is credited here.
+            | and member-directed Iléya or Ramadan Savings is credited here.
             |
             */
 
@@ -4402,7 +4402,7 @@ router.post(
 
             /*
             |--------------------------------------------------------------------------
-            | 12. REVERSE FEASIBILITY/FINE LEVY
+            | 12. REVERSE Fisebililah/Fine
             |--------------------------------------------------------------------------
             */
 

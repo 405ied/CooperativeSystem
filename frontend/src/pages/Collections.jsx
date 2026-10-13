@@ -919,7 +919,7 @@ function Collections() {
                             </li>
 
                             <li>
-                                Target Savings
+                                Iléya or Ramadan Savings
                             </li>
 
                             <li>
@@ -1030,7 +1030,7 @@ function PaymentResult({
                 ?.developmentLevy,
         ],
         [
-            "Feasibility/Fine Levy",
+            "Fisebililah/Fine",
             result.allocations
                 ?.feasibilityLevy,
         ],
@@ -1070,7 +1070,7 @@ function PaymentResult({
                 ?.internalBusiness,
         ],
         [
-            "Target Savings",
+            "Iléya or Ramadan Savings",
             result.allocations
                 ?.targetSavings,
         ],

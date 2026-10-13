@@ -39,7 +39,7 @@ router.post("/members/:memberId/post", authenticateToken, controlRoles, async (r
         const [rows] = await connection.query("SELECT * FROM member_opening_balances WHERE member_id = ? AND status = 'draft' FOR UPDATE", [memberId]);
         if (!rows.length) { await connection.rollback(); return res.status(409).json({ success: false, message: "An editable draft is required before posting." }); }
         const row = rows[0]; const reference = `OPEN-${row.opening_balance_id}`;
-        const postings = [["ORD_SAV",row.ordinary_savings,"Opening ordinary savings"],["TGT_SAV",row.target_savings,"Opening target savings"],["SHARES",row.share_capital,"Opening shares and capital"]];
+        const postings = [["ORD_SAV",row.ordinary_savings,"Opening ordinary savings"],["TGT_SAV",row.target_savings,"Opening Iléya or Ramadan Savings"],["SHARES",row.share_capital,"Opening shares and capital"]];
         for (const [code, value, narration] of postings) if (Number(value) > 0) {
             const [accounts] = await connection.query(`SELECT ma.member_account_id FROM member_accounts ma JOIN member_account_types mat ON mat.account_type_id=ma.account_type_id WHERE ma.member_id=? AND mat.code=? LIMIT 1`, [memberId,code]);
             if (!accounts.length) throw new Error(`Required ${code} member account is missing.`);

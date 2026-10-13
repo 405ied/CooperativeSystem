@@ -24,7 +24,7 @@ function fitInstructionToRemainder(instruction, remainder) {
 function AllocationFields({ form, onChange, disabled }) {
     return <><label>Loan repayment (NGN)<input name="loanPayment" type="number" min="0" step="0.01" value={form.loanPayment} onChange={onChange} disabled={disabled} /></label>
         <label>Internal Business repayment (NGN)<input name="businessPayment" type="number" min="0" step="0.01" value={form.businessPayment} onChange={onChange} disabled={disabled} /></label>
-        <label>Target Savings (NGN)<input name="targetSavings" type="number" min="0" step="0.01" value={form.targetSavings} onChange={onChange} disabled={disabled} /></label>
+        <label>Iléya or Ramadan Savings (NGN)<input name="targetSavings" type="number" min="0" step="0.01" value={form.targetSavings} onChange={onChange} disabled={disabled} /></label>
         <label>Ordinary Savings (NGN)<input name="ordinarySavings" type="number" min="0" step="0.01" value={form.ordinarySavings} onChange={onChange} disabled={disabled} /></label></>;
 }
 

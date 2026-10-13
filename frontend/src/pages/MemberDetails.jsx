@@ -662,7 +662,7 @@ const saveEligibility =
 
 
                 <StatCard
-                    title="Target Savings"
+                    title="Iléya or Ramadan Savings"
                     value={
                         money(
                             history
@@ -826,7 +826,7 @@ const saveEligibility =
                         />
 
                         <DetailRow
-                            label="Target Savings"
+                            label="Iléya or Ramadan Savings"
                             value={
                                 money(
                                     history
