@@ -34,6 +34,7 @@ import MemberSecurityPin from "./pages/MemberSecurityPin";
 import MemberGuarantees from "./pages/MemberGuarantees";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
+import AdminSecurity from "./pages/AdminSecurity";
 
 function ProtectedRoute({ children }) {
     const token = localStorage.getItem("token");
@@ -202,6 +203,7 @@ function App() {
     path="/reports"
     element={<ProtectedRoute><Reports /></ProtectedRoute>}
 />
+<Route path="/admin-security" element={<ProtectedRoute><AdminSecurity /></ProtectedRoute>} />
             </Routes>
         </BrowserRouter>
     );

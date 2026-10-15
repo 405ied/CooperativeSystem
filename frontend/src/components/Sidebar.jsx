@@ -1,6 +1,10 @@
 import { NavLink } from "react-router-dom";
 
 function Sidebar() {
+    let user = {};
+    try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch { user = {}; }
+    const roles = user.roles || (user.role ? [user.role] : []);
+    const isSuperAdmin = roles.includes("Super Administrator");
     const linkClass = ({ isActive }) =>
         isActive
             ? "sidebar-link active"
@@ -94,13 +98,10 @@ function Sidebar() {
                     Reports
                 </NavLink>
 
-                <a
-                    href="#settings"
-                    className="sidebar-link"
-                >
+                {isSuperAdmin && <NavLink to="/admin-security" className={linkClass}>
                     <span>⚙</span>
-                    Settings
-                </a>
+                    Admin Security
+                </NavLink>}
 
             </nav>
 

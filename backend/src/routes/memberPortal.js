@@ -205,7 +205,7 @@ router.post("/login", async (req, res) => {
         const [rows] = await pool.query(
             `
             SELECT mpa.member_portal_account_id, mpa.member_id,
-                   mpa.password_hash, mpa.must_change_password, mpa.status, mpa.failed_login_attempts,
+                   mpa.password_hash, mpa.must_change_password, mpa.status, mpa.session_version, mpa.failed_login_attempts,
                    mpa.locked_until, m.membership_no, m.first_name,
                    m.middle_name, m.last_name, m.status AS member_status
             FROM member_portal_accounts mpa
@@ -276,7 +276,8 @@ router.post("/login", async (req, res) => {
                 portalAccountId: account.member_portal_account_id,
                 memberId: account.member_id,
                 membershipNo: account.membership_no,
-                mustChangePassword: Boolean(account.must_change_password)
+                mustChangePassword: Boolean(account.must_change_password),
+                sessionVersion: account.session_version
             },
             process.env.JWT_SECRET,
             { expiresIn: process.env.JWT_EXPIRES_IN || "8h" }

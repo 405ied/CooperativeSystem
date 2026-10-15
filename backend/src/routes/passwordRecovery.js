@@ -56,8 +56,8 @@ router.post("/reset", async (req,res)=>{
             WHERE account_type=? AND token_hash=? AND used_at IS NULL AND expires_at>NOW() FOR UPDATE`,[accountType,hashToken(token)]);
         if(!tokens.length){await connection.rollback();return res.status(400).json({success:false,message:"This reset link is invalid, expired, or already used."});}
         const passwordHash=await bcrypt.hash(password,12); const item=tokens[0];
-        if(accountType==='staff') await connection.query("UPDATE users SET password_hash=?,must_change_password=0,password_changed_at=NOW() WHERE user_id=? AND status='active'",[passwordHash,item.account_id]);
-        else await connection.query(`UPDATE member_portal_accounts SET password_hash=?,must_change_password=0,password_changed_at=NOW(),failed_login_attempts=0,locked_until=NULL,status='active' WHERE member_portal_account_id=?`,[passwordHash,item.account_id]);
+        if(accountType==='staff') await connection.query("UPDATE users SET password_hash=?,must_change_password=0,password_changed_at=NOW(),session_version=session_version+1 WHERE user_id=? AND status='active'",[passwordHash,item.account_id]);
+        else await connection.query(`UPDATE member_portal_accounts SET password_hash=?,must_change_password=0,password_changed_at=NOW(),failed_login_attempts=0,locked_until=NULL,status='active',session_version=session_version+1 WHERE member_portal_account_id=?`,[passwordHash,item.account_id]);
         await connection.query("UPDATE password_reset_tokens SET used_at=NOW() WHERE password_reset_token_id=?",[item.password_reset_token_id]);
         await connection.commit(); return res.json({success:true,message:"Password reset successfully. You can now sign in."});
     } catch(error){await connection.rollback();console.error("Password reset error:",error);return res.status(500).json({success:false,message:"Unable to reset password."});}

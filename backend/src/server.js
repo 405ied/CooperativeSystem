@@ -39,6 +39,8 @@ app.use(
     })
 );
 app.use(express.json());
+const activityAudit = require("./middleware/activityAudit");
+app.use(activityAudit);
 const pool = require("./db");
 
 const authRoutes = require("./routes/auth");
@@ -57,6 +59,7 @@ const externalBusinessRoutes = require("./routes/externalBusiness");
 const memberPortalRoutes = require("./routes/memberPortal");
 const openingBalanceRoutes = require("./routes/openingBalances");
 const passwordRecoveryRoutes = require("./routes/passwordRecovery");
+const adminSecurityRoutes = require("./routes/adminSecurity");
 
 app.get("/", (req, res) => {
     res.json({
@@ -103,6 +106,7 @@ app.use("/api/external-business", externalBusinessRoutes);
 app.use("/api/member-portal", memberPortalRoutes);
 app.use("/api/opening-balances", openingBalanceRoutes);
 app.use("/api/password-recovery", passwordRecoveryRoutes);
+app.use("/api/admin-security", adminSecurityRoutes);
 
 const frontendDist = path.resolve(__dirname, "../../frontend/dist");
 if (fs.existsSync(frontendDist)) {

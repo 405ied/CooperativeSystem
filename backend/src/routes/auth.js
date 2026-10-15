@@ -28,7 +28,8 @@ router.post("/login", async (req, res) => {
                 must_change_password,
                 full_name,
                 office_title,
-                status
+                status,
+                session_version
             FROM users
             WHERE username = ?
             LIMIT 1
@@ -81,7 +82,8 @@ router.post("/login", async (req, res) => {
             {
                 userId: user.user_id,
                 username: user.username,
-                roles
+                roles,
+                sessionVersion: user.session_version
             },
             process.env.JWT_SECRET,
             {

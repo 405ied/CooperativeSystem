@@ -1,3 +1,4 @@
 
 # Database backups
 *.sql
+!backend/sql/024_administrator_activity.sql

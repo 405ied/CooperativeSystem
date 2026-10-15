@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
+const pool = require("../db");
 
-function authenticateToken(req, res, next) {
+async function authenticateToken(req, res, next) {
     const authHeader = req.headers.authorization;
 
     if (!authHeader) {
@@ -30,6 +31,11 @@ function authenticateToken(req, res, next) {
             process.env.JWT_SECRET
         );
 
+        if (!decoded.userId) throw new Error("Invalid token.");
+        const [users] = await pool.query("SELECT status, session_version FROM users WHERE user_id = ? LIMIT 1", [decoded.userId]);
+        if (!users.length || users[0].status !== "active" || Number(users[0].session_version) !== Number(decoded.sessionVersion || 0)) {
+            return res.status(401).json({ success: false, message: "This account is no longer active." });
+        }
         req.user = decoded;
 
         next();

@@ -23,16 +23,17 @@ async function authenticateMember(req, res, next) {
 
         const [accounts] = await pool.query(
             `
-            SELECT mpa.member_id, mpa.must_change_password
+            SELECT mpa.member_id, mpa.must_change_password, mpa.session_version
             FROM member_portal_accounts mpa
             JOIN members m ON m.member_id = mpa.member_id
             WHERE mpa.member_portal_account_id = ?
               AND mpa.member_id = ?
               AND mpa.status = 'active'
+              AND mpa.session_version = ?
               AND m.status = 'active'
             LIMIT 1
             `,
-            [decoded.portalAccountId, decoded.memberId]
+            [decoded.portalAccountId, decoded.memberId, Number(decoded.sessionVersion || 0)]
         );
 
         if (!accounts.length) {
