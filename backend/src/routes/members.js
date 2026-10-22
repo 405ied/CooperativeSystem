@@ -566,6 +566,46 @@ router.get(
     }
 );
 
+router.get(
+    "/imports/batches/:batchId",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager", "Member Officer", "Accountant"),
+    async (req, res) => {
+        const batchId = Number(req.params.batchId);
+        if (!Number.isInteger(batchId) || batchId <= 0) return res.status(400).json({ success: false, message: "A valid onboarding batch is required." });
+        try {
+            const [[batchRows], [stagedRows]] = await Promise.all([
+                pool.query(`
+                    SELECT b.*, c.full_name AS created_by_name,
+                           r.full_name AS reviewed_by_name
+                    FROM member_onboarding_batches b
+                    LEFT JOIN users c ON c.user_id = b.created_by
+                    LEFT JOIN users r ON r.user_id = b.reviewed_by
+                    WHERE b.batch_id = ?
+                `, [batchId]),
+                pool.query(`
+                    SELECT row_id, sheet_name, row_type, source_row, membership_no,
+                           payload_json, errors_json, warnings_json, validation_status
+                    FROM member_onboarding_rows
+                    WHERE batch_id = ?
+                    ORDER BY source_row
+                `, [batchId])
+            ]);
+            if (!batchRows.length) return res.status(404).json({ success: false, message: "Onboarding batch not found." });
+            const rows = stagedRows.map((row) => ({
+                ...row,
+                payload: typeof row.payload_json === "string" ? JSON.parse(row.payload_json) : row.payload_json,
+                errors: typeof row.errors_json === "string" ? JSON.parse(row.errors_json) : row.errors_json,
+                warnings: typeof row.warnings_json === "string" ? JSON.parse(row.warnings_json) : row.warnings_json
+            }));
+            return res.json({ success: true, data: { batch: batchRows[0], rows } });
+        } catch (error) {
+            if (onboardingSchemaMissing(error)) return res.status(503).json({ success: false, migrationRequired: "backend/sql/005_member_onboarding_staging.sql", message: "Member onboarding staging tables are not installed." });
+            return res.status(500).json({ success: false, message: "Unable to load staged onboarding members." });
+        }
+    }
+);
+
 router.post(
     "/imports/stage",
     authenticateToken,
