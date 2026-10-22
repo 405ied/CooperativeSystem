@@ -10,11 +10,12 @@ function joinedYearPart(joinedDate) {
     return match[1].slice(-2);
 }
 
-function formatMembershipNumber(joinedDate, serial) {
-    if (!Number.isInteger(serial) || serial < 1 || serial > 9999) {
-        throw new Error("The four-digit membership serial range has been exhausted or is invalid.");
+function formatMembershipNumber(joinedDate, serial, specialMember = false) {
+    if (!Number.isInteger(serial) || serial < 1 || serial > 999) {
+        throw new Error("The three-digit membership serial range has been exhausted or is invalid.");
     }
-    return `${MEMBERSHIP_PREFIX}/${joinedYearPart(joinedDate)}/${String(serial).padStart(4, "0")}`;
+    const prefix = specialMember ? "OS/AS" : MEMBERSHIP_PREFIX;
+    return `${prefix}/${joinedYearPart(joinedDate)}/${String(serial).padStart(3, "0")}`;
 }
 
 function trailingSerial(membershipNo) {
@@ -54,12 +55,13 @@ function previewHarmonization(members) {
         let proposedMembershipNo = null;
         const issues = [];
         if (!member.joined_date) issues.push("Date Joined Cooperative is missing.");
-        if (!Number.isInteger(serial) || serial < 1 || serial > 9999) issues.push("A valid trailing serial could not be preserved.");
+        if (!Number.isInteger(serial) || serial < 1 || serial > 999) issues.push("A valid three-digit trailing serial could not be preserved.");
         if (Number.isInteger(serial)) {
-            if (serialOwners.has(serial)) issues.push(`Serial duplicates member ${serialOwners.get(serial)}.`);
-            else serialOwners.set(serial, member.member_id);
+            const serialKey = `${member.is_special_member ? "OS/AS" : "OS/A"}:${serial}`;
+            if (serialOwners.has(serialKey)) issues.push(`Serial duplicates member ${serialOwners.get(serialKey)}.`);
+            else serialOwners.set(serialKey, member.member_id);
         }
-        if (!issues.length) proposedMembershipNo = formatMembershipNumber(member.joined_date, serial);
+        if (!issues.length) proposedMembershipNo = formatMembershipNumber(member.joined_date, serial, Boolean(member.is_special_member));
         return {
             memberId: member.member_id,
             memberName: [member.first_name, member.middle_name, member.last_name].filter(Boolean).join(" "),

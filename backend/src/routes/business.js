@@ -105,7 +105,7 @@ router.get(
                        bt.total_paid AS totalPaid, bt.status,
                        m.member_id AS memberId, m.membership_no AS membershipNo,
                        CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) AS memberName,
-                       COALESCE(m.actual_monthly_salary, nr.eligibility_salary, 0) AS applicableSalary,
+                       CASE WHEN m.is_special_member = TRUE THEN dsi.eligibility_salary ELSE COALESCE(m.actual_monthly_salary, nr.eligibility_salary, 0) END AS applicableSalary,
                        COALESCE(bi.overdueInstallmentCount, 0) AS overdueInstallmentCount,
                        COALESCE(bi.overdueAmount, 0) AS overdueAmount,
                        COALESCE(fl.loanInstallment, 0) AS loanInstallment,
@@ -113,6 +113,7 @@ router.get(
                 FROM business_transactions bt
                 JOIN members m ON m.member_id = bt.member_id
                 LEFT JOIN nis_ranks nr ON nr.rank_id = m.rank_id
+                LEFT JOIN nis_ranks dsi ON dsi.rank_code = 'DSI'
                 LEFT JOIN (
                     SELECT business_id,
                            SUM(CASE WHEN due_date < ? AND amount_paid < amount_due THEN 1 ELSE 0 END) AS overdueInstallmentCount,

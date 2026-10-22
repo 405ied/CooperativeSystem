@@ -187,7 +187,7 @@ router.get(
                        fp.product_code AS productCode, fp.product_name AS productName,
                        m.member_id AS memberId, m.membership_no AS membershipNo,
                        CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) AS memberName,
-                       COALESCE(m.actual_monthly_salary, nr.eligibility_salary, 0) AS applicableSalary,
+                       CASE WHEN m.is_special_member = TRUE THEN dsi.eligibility_salary ELSE COALESCE(m.actual_monthly_salary, nr.eligibility_salary, 0) END AS applicableSalary,
                        COALESCE(fi.totalPaid, 0) AS totalPaid,
                        COALESCE(fi.outstandingBalance, fa.total_repayable) AS outstandingBalance,
                        COALESCE(fi.overdueInstallmentCount, 0) AS overdueInstallmentCount,
@@ -197,6 +197,7 @@ router.get(
                 JOIN financing_products fp ON fp.product_id = fa.product_id
                 JOIN members m ON m.member_id = fa.member_id
                 LEFT JOIN nis_ranks nr ON nr.rank_id = m.rank_id
+                LEFT JOIN nis_ranks dsi ON dsi.rank_code = 'DSI'
                 LEFT JOIN (
                     SELECT financing_id,
                            SUM(amount_paid) AS totalPaid,

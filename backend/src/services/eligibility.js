@@ -17,6 +17,7 @@ async function getMemberEligibility(
             m.status,
             m.rank_id,
             m.actual_monthly_salary,
+            m.is_special_member,
 
             nr.rank_code,
             nr.rank_name,
@@ -24,15 +25,19 @@ async function getMemberEligibility(
             nr.maximum_salary,
             nr.eligibility_salary,
 
-            COALESCE(
-                m.actual_monthly_salary,
-                nr.eligibility_salary
-            ) AS applicable_monthly_salary
+            CASE WHEN m.is_special_member = TRUE
+                 THEN dsi.eligibility_salary
+                 ELSE COALESCE(m.actual_monthly_salary, nr.eligibility_salary)
+            END AS applicable_monthly_salary,
+            dsi.rank_code AS eligibility_cap_rank_code,
+            dsi.rank_name AS eligibility_cap_rank_name
 
         FROM members m
 
         LEFT JOIN nis_ranks nr
             ON nr.rank_id = m.rank_id
+        LEFT JOIN nis_ranks dsi
+            ON dsi.rank_code = 'DSI'
 
         WHERE m.member_id = ?
 
@@ -385,6 +390,9 @@ if (
             `${member.first_name} ${member.last_name}`,
 
         salary: {
+            isSpecialMember: Boolean(member.is_special_member),
+            eligibilityCapRankCode: member.eligibility_cap_rank_code,
+            eligibilityCapRankName: member.eligibility_cap_rank_name,
             rankId:
                 member.rank_id,
 

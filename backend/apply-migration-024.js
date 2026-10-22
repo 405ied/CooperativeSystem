@@ -1,14 +1,18 @@
 const fs = require("fs");
 const path = require("path");
 const mysql = require("mysql2/promise");
-require("dotenv").config();
+require("dotenv").config({ path: path.join(__dirname, ".env") });
 
 (async () => {
     const sslEnabled = ["true", "1", "required"].includes(String(process.env.DB_SSL || "").toLowerCase());
+    const caPath = path.join(__dirname, "certs", "ca.pem");
+    const ca = process.env.DB_SSL_CA
+        ? process.env.DB_SSL_CA.replace(/\\n/g, "\n")
+        : fs.existsSync(caPath) ? fs.readFileSync(caPath, "utf8") : undefined;
     const db = await mysql.createConnection({
         host: process.env.DB_HOST, port: process.env.DB_PORT, user: process.env.DB_USER,
         password: process.env.DB_PASSWORD, database: process.env.DB_NAME,
-        ssl: sslEnabled ? { rejectUnauthorized: true, ...(process.env.DB_SSL_CA ? { ca: process.env.DB_SSL_CA.replace(/\\n/g, "\n") } : {}) } : undefined,
+        ssl: sslEnabled ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : undefined,
         multipleStatements: true
     });
     try {

@@ -2,3 +2,4 @@
 # Database backups
 *.sql
 !backend/sql/024_administrator_activity.sql
+!backend/sql/025_special_retired_members.sql

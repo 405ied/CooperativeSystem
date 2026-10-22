@@ -17,13 +17,21 @@ const MEMBER_IMPORT_COLUMNS = [
     ["Membership Number", "membershipNo"], ["First Name", "firstName"], ["Middle Name", "middleName"],
     ["Last Name", "lastName"], ["Phone", "phone"], ["Email", "email"], ["Gender", "gender"],
     ["Date of Birth", "dateOfBirth"], ["Address", "address"], ["Occupation", "occupation"],
-    ["Employer", "employer"], ["Joined Date", "joinedDate"], ["Branch Code", "branchCode"],
+    ["Employer", "employer"], ["Joined Date", "joinedDate"], ["Command", "command"],
+    ["Branch Code", "branchCode"],
     ["Rank Code", "rankCode"], ["Actual Monthly Salary", "actualMonthlySalary"],
     ["Next of Kin Name", "nextOfKinName"], ["Next of Kin Relationship", "nextOfKinRelationship"],
     ["Next of Kin Phone", "nextOfKinPhone"], ["Next of Kin Email", "nextOfKinEmail"],
-    ["Next of Kin Address", "nextOfKinAddress"]
+    ["Next of Kin Address", "nextOfKinAddress"], ["Special Member", "specialMember"]
 ];
 const normalizeImportHeader = (value) => String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+const OPTIONAL_MEMBER_IMPORT_COLUMNS = new Set(["Occupation", "Employer", "Command", "Branch Code", "Special Member"]);
+const memberImportHeaderIndex = (headers) => {
+    const map = new Map(headers.map((value, index) => [normalizeImportHeader(value), index]));
+    // Older workbooks used Branch Code where current NIS records use Command.
+    if (!map.has("COMMAND") && map.has("BRANCH CODE")) map.set("COMMAND", map.get("BRANCH CODE"));
+    return map;
+};
 const importDate = (value) => {
     if (!value) return "";
     const date = value instanceof Date ? value : new Date(value);
@@ -37,15 +45,16 @@ function stagingRowsFromWorkbook(workbook, referenceData) {
     const sheet = workbook.Sheets["Existing Members"];
     if (!sheet) return [{ sheetName: "Existing Members", rowType: "member", sourceRow: 1, membershipNo: "", payload: {}, errors: ["Existing Members sheet is missing."], warnings: [], validationStatus: "invalid" }];
     const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null, raw: true });
-    const headers = new Map((matrix[0] || []).map((value, index) => [normalizeImportHeader(value), index]));
-    const missing = MEMBER_IMPORT_COLUMNS.filter(([label]) => !headers.has(normalizeImportHeader(label))).map(([label]) => label);
+    const headers = memberImportHeaderIndex(matrix[0] || []);
+    const missing = MEMBER_IMPORT_COLUMNS.filter(([label]) => !OPTIONAL_MEMBER_IMPORT_COLUMNS.has(label) && !headers.has(normalizeImportHeader(label))).map(([label]) => label);
     if (missing.length) return [{ sheetName: "Existing Members", rowType: "member", sourceRow: 1, membershipNo: "", payload: {}, errors: [`Missing columns: ${missing.join(", ")}.`], warnings: [], validationStatus: "invalid" }];
 
     const seenMemberships = new Set();
     const seenPhones = new Set();
     const seenEmails = new Set();
     return matrix.slice(1).map((source, index) => {
-        const data = Object.fromEntries(MEMBER_IMPORT_COLUMNS.map(([label, key]) => [key, source[headers.get(normalizeImportHeader(label))] ?? ""]));
+        const data = Object.fromEntries(MEMBER_IMPORT_COLUMNS.map(([label, key]) => [key, headers.has(normalizeImportHeader(label)) ? source[headers.get(normalizeImportHeader(label))] ?? "" : ""]));
+        if (!headers.has("COMMAND")) data.branchCode = "";
         if (!Object.values(data).some((value) => String(value ?? "").trim())) return null;
         data.membershipNo = String(data.membershipNo || "").trim();
         data.phone = String(data.phone || "").trim();
@@ -53,6 +62,7 @@ function stagingRowsFromWorkbook(workbook, referenceData) {
         data.joinedDate = importDate(data.joinedDate);
         data.dateOfBirth = importDate(data.dateOfBirth);
         data.actualMonthlySalary = data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
+        data.specialMember = /^(YES|Y|TRUE|1)$/i.test(String(data.specialMember || "").trim());
         const errors = [];
         const warnings = [];
         for (const [key, label] of [["membershipNo", "Membership Number"], ["firstName", "First Name"], ["lastName", "Last Name"], ["phone", "Phone"], ["joinedDate", "Joined Date"]]) if (!String(data[key] || "").trim()) errors.push(`${label} is required.`);
@@ -65,10 +75,11 @@ function stagingRowsFromWorkbook(workbook, referenceData) {
         if (membershipKey) seenMemberships.add(membershipKey);
         if (phoneKey) seenPhones.add(phoneKey);
         if (emailKey) seenEmails.add(emailKey);
-        if (data.rankCode && !referenceData.validRanks.has(normalizeImportHeader(data.rankCode))) errors.push("Rank Code is not configured or active.");
+        if (!data.specialMember && data.rankCode && !referenceData.validRanks.has(normalizeImportHeader(data.rankCode))) errors.push("Rank Code is not configured or active.");
         if (data.branchCode && !referenceData.validBranches.has(normalizeImportHeader(data.branchCode))) errors.push("Branch Code is not configured or active.");
         if (data.actualMonthlySalary !== null && (!Number.isFinite(data.actualMonthlySalary) || data.actualMonthlySalary <= 0)) errors.push("Actual Monthly Salary must be a positive amount.");
-        if (!data.rankCode && !data.actualMonthlySalary) warnings.push("Rank and actual salary are both missing; loan eligibility will remain unavailable.");
+        if (data.specialMember) warnings.push("Special retired member: DSI eligibility salary cap will be used; no personal service rank or salary is recorded.");
+        else if (!data.rankCode && !data.actualMonthlySalary) warnings.push("Rank and actual salary are both missing; loan eligibility will remain unavailable.");
         if (!data.nextOfKinName || !data.nextOfKinPhone) warnings.push("Next-of-kin name or phone is incomplete.");
         return { sheetName: "Existing Members", rowType: "member", sourceRow: index + 2, membershipNo: data.membershipNo, payload: data, errors, warnings, validationStatus: errors.length ? "invalid" : warnings.length ? "review" : "valid" };
     }).filter(Boolean);
@@ -149,6 +160,7 @@ router.post(
                 joinedDate,
                 rankId,
                 actualMonthlySalary,
+                specialMember = false,
                 nextOfKinName,
                 nextOfKinRelationship,
                 nextOfKinPhone,
@@ -157,7 +169,6 @@ router.post(
             } = req.body;
 
             if (
-                !serviceNumber ||
                 !firstName ||
                 !lastName ||
                 !phone ||
@@ -165,11 +176,9 @@ router.post(
                 !gender ||
                 !dateOfBirth ||
                 !joinedDate ||
-                !dateOfFirstAppointment ||
                 !command ||
                 !address ||
-                !rankId ||
-                !actualMonthlySalary ||
+                (!specialMember && (!serviceNumber || !dateOfFirstAppointment || !rankId || !actualMonthlySalary)) ||
                 !nextOfKinName ||
                 !nextOfKinRelationship ||
                 !nextOfKinPhone ||
@@ -185,9 +194,9 @@ router.post(
                 });
             }
 
-            const salary = Number(actualMonthlySalary);
-            const selectedRankId = Number(rankId);
-            if (!Number.isInteger(selectedRankId) || selectedRankId <= 0 || !Number.isFinite(salary) || salary <= 0) {
+            const salary = actualMonthlySalary ? Number(actualMonthlySalary) : null;
+            const selectedRankId = specialMember ? null : Number(rankId);
+            if (!specialMember && (!Number.isInteger(selectedRankId) || selectedRankId <= 0 || !Number.isFinite(salary) || salary <= 0)) {
                 await connection.rollback();
                 return res.status(400).json({ success: false, message: "Select a valid rank and enter an actual monthly salary greater than zero." });
             }
@@ -196,19 +205,23 @@ router.post(
                 "SELECT rank_id FROM nis_ranks WHERE rank_id = ? LIMIT 1",
                 [selectedRankId]
             );
-            if (!rankRows.length) {
+            if (!specialMember && !rankRows.length) {
                 await connection.rollback();
                 return res.status(400).json({ success: false, message: "Selected NIS rank was not found." });
             }
 
             const isExistingMember = registrationMode === "existing";
+            if (specialMember && !isExistingMember) {
+                await connection.rollback();
+                return res.status(400).json({ success: false, message: "Special retired-member registration requires a verified existing OS/AS membership number." });
+            }
             let membershipNo;
             if (isExistingMember) {
                 membershipNo = String(existingMembershipNo || "").trim().toUpperCase().replace(/\s+/g, "");
-                const numberMatch = membershipNo.match(/^OS\/A\/(\d{2})\/(\d{4})$/);
+                const numberMatch = specialMember ? membershipNo.match(/^OS\/AS\/(\d{2})\/(\d{3})$/) : membershipNo.match(/^OS\/A\/(\d{2})\/(\d{3})$/);
                 if (!numberMatch) {
                     await connection.rollback();
-                    return res.status(400).json({ success: false, message: "Enter the existing number as OS/A/YY/NNNN, for example OS/A/15/0015." });
+                    return res.status(400).json({ success: false, message: specialMember ? "Enter the special-member number as OS/AS/YY/NNN." : "Enter the existing number as OS/A/YY/NNN, for example OS/A/15/015." });
                 }
                 const joinedYear = String(joinedDate).slice(2, 4);
                 if (numberMatch[1] !== joinedYear) {
@@ -220,7 +233,7 @@ router.post(
                     await connection.rollback();
                     return res.status(400).json({ success: false, message: "The membership serial must be at least 0001." });
                 }
-                const [serialRows] = await connection.query(`SELECT member_id, membership_no FROM members
+                const [serialRows] = specialMember ? [[]] : await connection.query(`SELECT member_id, membership_no FROM members
                     WHERE membership_no REGEXP '[0-9]+$'
                       AND CAST(REGEXP_SUBSTR(membership_no, '[0-9]+$') AS UNSIGNED) = ? LIMIT 1`, [serial]);
                 if (serialRows.length) {
@@ -237,6 +250,7 @@ router.post(
                 (
                     branch_id,
                     membership_no,
+                    is_special_member,
                     service_number,
                     first_name,
                     middle_name,
@@ -260,13 +274,14 @@ router.post(
                 )
                 VALUES
                 (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active'
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active'
                 )
                 `,
                 [
                     branchId || null,
                     membershipNo,
-                    serviceNumber,
+                    Boolean(specialMember),
+                    serviceNumber || null,
                     firstName,
                     middleName || null,
                     lastName,
@@ -274,7 +289,7 @@ router.post(
                     email || null,
                     gender || null,
                     dateOfBirth || null,
-                    dateOfFirstAppointment,
+                    dateOfFirstAppointment || null,
                     address || null,
                     command,
                     joinedDate,
@@ -385,7 +400,7 @@ router.get(
     async (req, res) => {
         try {
             const [members] = await pool.query(`
-                SELECT member_id, membership_no, first_name, middle_name, last_name, joined_date
+                SELECT member_id, membership_no, first_name, middle_name, last_name, joined_date, is_special_member
                 FROM members
                 ORDER BY member_id
             `);
@@ -417,7 +432,7 @@ router.get(
         const workbook = XLSX.utils.book_new();
         const worksheet = XLSX.utils.aoa_to_sheet([
             MEMBER_IMPORT_COLUMNS.map(([label]) => label),
-            ["COOP-0001", "Amina", "", "Ibrahim", "08000000000", "", "female", "1985-01-15", "", "Officer", "Nigeria Immigration Service", "2020-01-01", "", "SI", 270000, "Example Contact", "Spouse", "08000000001", "", ""]
+            ["COOP-0001", "Amina", "", "Ibrahim", "08000000000", "", "female", "1985-01-15", "", "Paramilitary Officer", "Nigeria Immigration Service", "2020-01-01", "Lagos Command", "", "SI", 270000, "Example Contact", "Spouse", "08000000001", "", "", "No"]
         ]);
         worksheet["!cols"] = MEMBER_IMPORT_COLUMNS.map(([label]) => ({ wch: Math.max(label.length + 2, 16) }));
         const instructions = XLSX.utils.aoa_to_sheet([
@@ -425,7 +440,8 @@ router.get(
             ["Purpose", "Collect each existing member's current personal, contact, employment, rank, salary, and next-of-kin information."],
             ["Required", "Membership Number, First Name, Last Name, Phone, Joined Date."],
             ["Dates", "Use YYYY-MM-DD."],
-            ["Rank / branch", "Use configured Rank Code and Branch Code values. Unknown codes are blocked."],
+            ["Service information", "Command is the member's command or unit. Occupation and Employer are optional. Rank Code must match a configured rank."],
+            ["Special retired member", "Enter Yes in Special Member for an approved retired NIS member. The DSI eligibility salary is used as the loan cap; leave personal rank, service number and salary blank."],
             ["One current record", "Provide one row per member using the member's latest verified information. Do not add promotion or transaction-history rows."],
             ["Financial history", "Do not enter loans, businesses, dividends, savings, shares, levies, benefits, orders, opening balances, or historical transaction dates."],
             ["Official source", "Financial and transaction history will be imported separately from personal ledgers and accounting books controlled by the Financial Secretary."],
@@ -455,8 +471,8 @@ router.post(
             const sheetName = "Existing Members";
             const matrix = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: null, raw: true });
             if (!matrix.length) return res.status(422).json({ success: false, message: "The onboarding worksheet is empty." });
-            const headerMap = new Map(matrix[0].map((header, index) => [normalizeImportHeader(header), index]));
-            const missingHeaders = MEMBER_IMPORT_COLUMNS.filter(([label]) => !headerMap.has(normalizeImportHeader(label))).map(([label]) => label);
+            const headerMap = memberImportHeaderIndex(matrix[0]);
+            const missingHeaders = MEMBER_IMPORT_COLUMNS.filter(([label]) => !OPTIONAL_MEMBER_IMPORT_COLUMNS.has(label) && !headerMap.has(normalizeImportHeader(label))).map(([label]) => label);
             if (missingHeaders.length) return res.status(422).json({ success: false, message: `Required template columns are missing: ${missingHeaders.join(", ")}.` });
 
             const [existingMembers, ranks, branches] = await Promise.all([
@@ -473,7 +489,8 @@ router.post(
             const seenPhones = new Set();
             const seenEmails = new Set();
             const rows = matrix.slice(1).map((source, index) => {
-                const data = Object.fromEntries(MEMBER_IMPORT_COLUMNS.map(([label, key]) => [key, source[headerMap.get(normalizeImportHeader(label))] ?? ""]));
+                const data = Object.fromEntries(MEMBER_IMPORT_COLUMNS.map(([label, key]) => [key, headerMap.has(normalizeImportHeader(label)) ? source[headerMap.get(normalizeImportHeader(label))] ?? "" : ""]));
+                if (!headerMap.has("COMMAND")) data.branchCode = "";
                 if (!Object.values(data).some((value) => String(value ?? "").trim())) return null;
                 data.membershipNo = String(data.membershipNo || "").trim();
                 data.phone = String(data.phone || "").trim();
@@ -481,6 +498,7 @@ router.post(
                 data.joinedDate = importDate(data.joinedDate);
                 data.dateOfBirth = importDate(data.dateOfBirth);
                 data.actualMonthlySalary = data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
+                data.specialMember = /^(YES|Y|TRUE|1)$/i.test(String(data.specialMember || "").trim());
                 const errors = [];
                 const warnings = [];
                 for (const [key, label] of [["membershipNo", "Membership Number"], ["firstName", "First Name"], ["lastName", "Last Name"], ["phone", "Phone"], ["joinedDate", "Joined Date"]]) {
@@ -495,10 +513,11 @@ router.post(
                 if (membershipKey) seenMemberships.add(membershipKey);
                 if (phoneKey) seenPhones.add(phoneKey);
                 if (emailKey) seenEmails.add(emailKey);
-                if (data.rankCode && !validRanks.has(normalizeImportHeader(data.rankCode))) errors.push("Rank Code is not configured or active.");
+                if (!data.specialMember && data.rankCode && !validRanks.has(normalizeImportHeader(data.rankCode))) errors.push("Rank Code is not configured or active.");
                 if (data.branchCode && !validBranches.has(normalizeImportHeader(data.branchCode))) errors.push("Branch Code is not configured or active.");
                 if (data.actualMonthlySalary !== null && (!Number.isFinite(data.actualMonthlySalary) || data.actualMonthlySalary <= 0)) errors.push("Actual Monthly Salary must be a positive amount.");
-                if (!data.rankCode && !data.actualMonthlySalary) warnings.push("Rank and actual salary are both missing; loan eligibility will remain unavailable.");
+                if (data.specialMember) warnings.push("Special retired member: DSI eligibility salary cap will be used; no personal service rank or salary is recorded.");
+                else if (!data.rankCode && !data.actualMonthlySalary) warnings.push("Rank and actual salary are both missing; loan eligibility will remain unavailable.");
                 if (!data.nextOfKinName || !data.nextOfKinPhone) warnings.push("Next-of-kin name or phone is incomplete.");
                 return { sourceRow: index + 2, data, errors, warnings, validationStatus: errors.length ? "invalid" : warnings.length ? "review" : "valid" };
             }).filter(Boolean);
@@ -731,7 +750,7 @@ router.get(
                        m.first_name, m.middle_name, m.last_name, m.phone, m.email,
                        m.gender, m.date_of_birth, m.first_appointment_date,
                        m.joined_date, m.command_name, m.address, m.status,
-                       m.rank_id, m.actual_monthly_salary,
+                       m.rank_id, m.actual_monthly_salary, m.is_special_member,
                        m.next_of_kin_name, m.next_of_kin_relationship,
                        m.next_of_kin_phone, m.next_of_kin_email, m.next_of_kin_address,
                        r.rank_code, r.rank_name, b.branch_id, b.branch_code, b.branch_name
@@ -758,6 +777,7 @@ router.get(
                     joinedDate: dateValue(member.joined_date), command: member.command_name,
                     address: member.address, status: member.status,
                     rankId: member.rank_id, rankCode: member.rank_code, rankName: member.rank_name,
+                    specialMember: Boolean(member.is_special_member),
                     actualMonthlySalary: member.actual_monthly_salary,
                     branchId: member.branch_id, branchCode: member.branch_code, branchName: member.branch_name,
                     nextOfKinName: member.next_of_kin_name,
@@ -791,7 +811,11 @@ router.patch(
                 "nextOfKinName", "nextOfKinRelationship", "nextOfKinPhone", "nextOfKinEmail", "nextOfKinAddress"
             ];
             const data = Object.fromEntries(fields.map((field) => [field, typeof req.body[field] === "string" ? req.body[field].trim() : req.body[field]]));
-            const required = ["serviceNumber", "firstName", "lastName", "phone", "gender", "dateOfBirth", "dateOfFirstAppointment", "command", "address", "nextOfKinName", "nextOfKinRelationship", "nextOfKinPhone", "nextOfKinAddress"];
+            const [memberTypeRows] = await pool.query("SELECT is_special_member FROM members WHERE member_id = ? LIMIT 1", [memberId]);
+            if (!memberTypeRows.length) return res.status(404).json({ success: false, message: "Member not found." });
+            const specialMember = Boolean(memberTypeRows[0].is_special_member);
+            const required = ["firstName", "lastName", "phone", "gender", "dateOfBirth", "command", "address", "nextOfKinName", "nextOfKinRelationship", "nextOfKinPhone", "nextOfKinAddress"];
+            if (!specialMember) required.push("serviceNumber", "dateOfFirstAppointment");
             if (required.some((field) => !data[field])) {
                 return res.status(400).json({ success: false, message: "Complete all required personal, service and next-of-kin fields." });
             }
@@ -855,18 +879,18 @@ router.patch("/:memberId/joining-date", authenticateToken, requireRole("Super Ad
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
-        const [rows] = await connection.query("SELECT member_id, membership_no, joined_date FROM members WHERE member_id = ? FOR UPDATE", [memberId]);
+        const [rows] = await connection.query("SELECT member_id, membership_no, joined_date, is_special_member FROM members WHERE member_id = ? FOR UPDATE", [memberId]);
         if (!rows.length) {
             await connection.rollback();
             return res.status(404).json({ success: false, message: "Member not found." });
         }
         const currentMembershipNo = rows[0].membership_no;
         const serialMatch = String(currentMembershipNo || "").match(/(\d+)$/);
-        if (!serialMatch || Number(serialMatch[1]) < 1 || Number(serialMatch[1]) > 9999) {
+        if (!serialMatch || Number(serialMatch[1]) < 1 || Number(serialMatch[1]) > 999) {
             await connection.rollback();
             return res.status(409).json({ success: false, message: "This member number has no valid serial. Run and review number harmonization first." });
         }
-        const proposedMembershipNo = formatMembershipNumber(joinedDate, Number(serialMatch[1]));
+        const proposedMembershipNo = formatMembershipNumber(joinedDate, Number(serialMatch[1]), Boolean(rows[0].is_special_member));
         const [duplicates] = await connection.query("SELECT member_id FROM members WHERE membership_no = ? AND member_id <> ? LIMIT 1", [proposedMembershipNo, memberId]);
         if (duplicates.length) {
             await connection.rollback();
@@ -893,7 +917,7 @@ router.post("/numbering-harmonization/apply", authenticateToken, requireRole("Su
     const connection = await pool.getConnection();
     try {
         await connection.beginTransaction();
-        const [members] = await connection.query("SELECT member_id, membership_no, first_name, middle_name, last_name, joined_date FROM members ORDER BY member_id FOR UPDATE");
+        const [members] = await connection.query("SELECT member_id, membership_no, first_name, middle_name, last_name, joined_date, is_special_member FROM members ORDER BY member_id FOR UPDATE");
         const preview = previewHarmonization(members);
         const blocked = preview.filter((row) => row.status === "review");
         if (blocked.length) {

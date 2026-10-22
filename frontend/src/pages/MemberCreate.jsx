@@ -9,7 +9,7 @@ const initialForm = {
     registrationMode: "new", existingMembershipNo: "",
     serviceNumber: "", firstName: "", middleName: "", lastName: "",
     phone: "", email: "", gender: "", dateOfBirth: "", dateOfFirstAppointment: "",
-    joinedDate: today, command: "", address: "", rankId: "", actualMonthlySalary: "",
+    joinedDate: today, command: "", address: "", rankId: "", actualMonthlySalary: "", specialMember: false,
     nextOfKinName: "", nextOfKinRelationship: "", nextOfKinPhone: "",
     nextOfKinEmail: "", nextOfKinAddress: "",
 };
@@ -41,8 +41,8 @@ function MemberCreate() {
             payload.email ||= null;
             payload.dateOfBirth ||= null;
             payload.nextOfKinEmail ||= null;
-            payload.rankId = Number(payload.rankId);
-            payload.actualMonthlySalary = Number(payload.actualMonthlySalary);
+            payload.rankId = payload.specialMember ? null : Number(payload.rankId);
+            payload.actualMonthlySalary = payload.specialMember ? null : Number(payload.actualMonthlySalary);
             const { data } = await api.post("/members", payload);
             navigate(`/members/${data.memberId}`);
         } catch (requestError) {
@@ -77,13 +77,14 @@ function MemberCreate() {
                 <div className="panel-header"><div><span className="section-eyebrow">Identity</span><h3>Membership and personal details</h3></div></div>
                 <div className="form-grid">
                     <label className="payment-field"><span>Registration Type *</span><select name="registrationMode" value={form.registrationMode} onChange={update}><option value="new">New member — generate number</option><option value="existing">Existing member — retain verified number</option></select></label>
-                    {isExistingMember ? field("Existing Membership Number", "existingMembershipNo", { placeholder: "OS/A/15/0015" }) : <div className="payment-field">
+                    {isExistingMember ? field("Existing Membership Number", "existingMembershipNo", { placeholder: form.specialMember ? "OS/AS/15/001" : "OS/A/15/015" }) : <div className="payment-field">
                         <span>Membership Number</span>
-                        <strong>OS/A/{joinedYear}/NNNN</strong>
+                        <strong>OS/A/{joinedYear}/NNN</strong>
                         <small>Generated automatically from the joining year and the next continuous cooperative serial.</small>
                     </div>}
-                    {isExistingMember && <div className="form-alert loan-field-full">Enter the verified official number. Its YY must match Date Joined and NNNN must be the existing continuous serial. No new joining charges will be created.</div>}
-                    {field("Service Number", "serviceNumber")}
+                    {isExistingMember && <div className="form-alert loan-field-full">Enter the verified official number. Its YY must match Date Joined. No new joining charges will be created.</div>}
+                    {isExistingMember && <label className="payment-field loan-field-full"><span>Membership classification</span><select name="specialMember" value={form.specialMember ? "yes" : "no"} onChange={(event) => setForm((current) => ({ ...current, specialMember: event.target.value === "yes" }))}><option value="no">Standard existing member</option><option value="yes">Special retired member (DSI eligibility cap)</option></select><small>For an executive-approved retired NIS member with a verified outside business. Uses the configured DSI salary for loan eligibility without recording a personal rank or salary.</small></label>}
+                    {!form.specialMember && field("Service Number", "serviceNumber")}
                     {field("First Name", "firstName")}
                     {field("Middle Name", "middleName", { required: false })}
                     {field("Last Name", "lastName")}
@@ -91,7 +92,7 @@ function MemberCreate() {
                     {field("Email Address", "email", { type: "email" })}
                     <label className="payment-field"><span>Gender *</span><select name="gender" required value={form.gender} onChange={update}><option value="">Select gender</option><option value="male">Male</option><option value="female">Female</option></select></label>
                     {field("Date of Birth", "dateOfBirth", { type: "date" })}
-                    {field("Date of First Appointment", "dateOfFirstAppointment", { type: "date" })}
+                    {!form.specialMember && field("Date of First Appointment", "dateOfFirstAppointment", { type: "date" })}
                     {field("Date Joined Cooperative", "joinedDate", { type: "date" })}
                     {field("Command", "command")}
                     {field("Residential Address", "address", { textarea: true, full: true })}
@@ -99,8 +100,9 @@ function MemberCreate() {
 
                 <div className="panel-header"><div><span className="section-eyebrow">Service configuration</span><h3>Rank and salary</h3></div></div>
                 <div className="form-grid">
-                    <label className="payment-field"><span>Rank *</span><select name="rankId" required value={form.rankId} onChange={update}><option value="">Select rank</option>{ranks.map((rank) => <option key={rank.rankId} value={rank.rankId}>{rank.rankCode} · {rank.rankName}</option>)}</select></label>
-                    {field("Actual Monthly Salary", "actualMonthlySalary", { type: "number", min: "1", step: "0.01" })}
+                    {!form.specialMember && <><label className="payment-field"><span>Rank *</span><select name="rankId" required value={form.rankId} onChange={update}><option value="">Select rank</option>{ranks.map((rank) => <option key={rank.rankId} value={rank.rankId}>{rank.rankCode} · {rank.rankName}</option>)}</select></label>
+                    {field("Actual Monthly Salary", "actualMonthlySalary", { type: "number", min: "1", step: "0.01" })}</>}
+                    {form.specialMember && <div className="form-alert loan-field-full">Personal rank and salary remain blank. The system applies the configured DSI eligibility salary only when calculating the loan repayment cap.</div>}
                 </div>
 
                 <div className="panel-header"><div><span className="section-eyebrow">Emergency contact</span><h3>Next of kin</h3></div></div>
