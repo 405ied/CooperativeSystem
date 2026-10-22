@@ -549,18 +549,21 @@ router.get(
     async (req, res) => {
         try {
             const [rows] = await pool.query(`
-                SELECT b.*, c.full_name AS created_by_name,
-                       r.full_name AS reviewed_by_name, p.full_name AS posted_by_name
+                SELECT b.batch_id, b.original_file_name, b.status,
+                       b.member_record_count, b.history_record_count,
+                       b.valid_count, b.review_count, b.invalid_count,
+                       b.created_by, b.created_at, b.reviewed_by,
+                       b.reviewed_at, b.review_notes,
+                       c.full_name AS created_by_name,
+                       r.full_name AS reviewed_by_name
                 FROM member_onboarding_batches b
                 LEFT JOIN users c ON c.user_id = b.created_by
                 LEFT JOIN users r ON r.user_id = b.reviewed_by
-                LEFT JOIN users p ON p.user_id = b.posted_by
                 ORDER BY b.batch_id DESC
             `);
             return res.json({ success: true, data: rows });
         } catch (error) {
             if (onboardingSchemaMissing(error)) return res.status(503).json({ success: false, migrationRequired: "backend/sql/005_member_onboarding_staging.sql", message: "Member onboarding staging tables are not installed." });
-            if (error.code === "ER_BAD_FIELD_ERROR") return res.status(503).json({ success: false, migrationRequired: "backend/sql/026_member_onboarding_posting.sql", message: "Member onboarding posting audit fields are not installed." });
             return res.status(500).json({ success: false, message: "Unable to load onboarding batches." });
         }
     }
