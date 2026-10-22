@@ -56,16 +56,19 @@ function stagingRowsFromWorkbook(workbook, referenceData) {
         const data = Object.fromEntries(MEMBER_IMPORT_COLUMNS.map(([label, key]) => [key, headers.has(normalizeImportHeader(label)) ? source[headers.get(normalizeImportHeader(label))] ?? "" : ""]));
         if (!headers.has("COMMAND")) data.branchCode = "";
         if (!Object.values(data).some((value) => String(value ?? "").trim())) return null;
-        data.membershipNo = String(data.membershipNo || "").trim();
+        data.membershipNo = String(data.membershipNo || "").trim().toUpperCase();
         data.phone = String(data.phone || "").trim();
         data.email = String(data.email || "").trim();
         data.joinedDate = importDate(data.joinedDate);
         data.dateOfBirth = importDate(data.dateOfBirth);
         data.actualMonthlySalary = data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
         data.specialMember = /^(YES|Y|TRUE|1)$/i.test(String(data.specialMember || "").trim());
+        data.gender = String(data.gender || "").trim().toLowerCase();
         const errors = [];
         const warnings = [];
         for (const [key, label] of [["membershipNo", "Membership Number"], ["firstName", "First Name"], ["lastName", "Last Name"], ["phone", "Phone"], ["joinedDate", "Joined Date"]]) if (!String(data[key] || "").trim()) errors.push(`${label} is required.`);
+        if (data.membershipNo && !(data.specialMember ? /^OS\/AS\/\d{2}\/\d{3}$/.test(data.membershipNo) : /^OS\/A\/\d{2}\/\d{3}$/.test(data.membershipNo))) errors.push(data.specialMember ? "Special-member number must use OS/AS/YY/NNN." : "Membership number must use OS/A/YY/NNN.");
+        if (data.gender && !["male", "female", "other", "prefer_not_to_say"].includes(data.gender)) errors.push("Gender must be Male, Female, Other, or Prefer not to say.");
         const membershipKey = normalizeImportHeader(data.membershipNo);
         const phoneKey = normalizeImportHeader(data.phone);
         const emailKey = normalizeImportHeader(data.email);
@@ -432,7 +435,7 @@ router.get(
         const workbook = XLSX.utils.book_new();
         const worksheet = XLSX.utils.aoa_to_sheet([
             MEMBER_IMPORT_COLUMNS.map(([label]) => label),
-            ["COOP-0001", "Amina", "", "Ibrahim", "08000000000", "", "female", "1985-01-15", "", "Paramilitary Officer", "Nigeria Immigration Service", "2020-01-01", "Lagos Command", "", "SI", 270000, "Example Contact", "Spouse", "08000000001", "", "", "No"]
+            ["OS/A/20/001", "Amina", "", "Ibrahim", "08000000000", "", "female", "1985-01-15", "", "Paramilitary Officer", "Nigeria Immigration Service", "2020-01-01", "Lagos Command", "", "SI", 270000, "Example Contact", "Spouse", "08000000001", "", "", "No"]
         ]);
         worksheet["!cols"] = MEMBER_IMPORT_COLUMNS.map(([label]) => ({ wch: Math.max(label.length + 2, 16) }));
         const instructions = XLSX.utils.aoa_to_sheet([
@@ -492,18 +495,21 @@ router.post(
                 const data = Object.fromEntries(MEMBER_IMPORT_COLUMNS.map(([label, key]) => [key, headerMap.has(normalizeImportHeader(label)) ? source[headerMap.get(normalizeImportHeader(label))] ?? "" : ""]));
                 if (!headerMap.has("COMMAND")) data.branchCode = "";
                 if (!Object.values(data).some((value) => String(value ?? "").trim())) return null;
-                data.membershipNo = String(data.membershipNo || "").trim();
+                data.membershipNo = String(data.membershipNo || "").trim().toUpperCase();
                 data.phone = String(data.phone || "").trim();
                 data.email = String(data.email || "").trim();
                 data.joinedDate = importDate(data.joinedDate);
                 data.dateOfBirth = importDate(data.dateOfBirth);
                 data.actualMonthlySalary = data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
                 data.specialMember = /^(YES|Y|TRUE|1)$/i.test(String(data.specialMember || "").trim());
+                data.gender = String(data.gender || "").trim().toLowerCase();
                 const errors = [];
                 const warnings = [];
                 for (const [key, label] of [["membershipNo", "Membership Number"], ["firstName", "First Name"], ["lastName", "Last Name"], ["phone", "Phone"], ["joinedDate", "Joined Date"]]) {
                     if (!String(data[key] || "").trim()) errors.push(`${label} is required.`);
                 }
+                if (data.membershipNo && !(data.specialMember ? /^OS\/AS\/\d{2}\/\d{3}$/.test(data.membershipNo) : /^OS\/A\/\d{2}\/\d{3}$/.test(data.membershipNo))) errors.push(data.specialMember ? "Special-member number must use OS/AS/YY/NNN." : "Membership number must use OS/A/YY/NNN.");
+                if (data.gender && !["male", "female", "other", "prefer_not_to_say"].includes(data.gender)) errors.push("Gender must be Male, Female, Other, or Prefer not to say.");
                 const membershipKey = normalizeImportHeader(data.membershipNo);
                 const phoneKey = normalizeImportHeader(data.phone);
                 const emailKey = normalizeImportHeader(data.email);
@@ -542,15 +548,17 @@ router.get(
         try {
             const [rows] = await pool.query(`
                 SELECT b.*, c.full_name AS created_by_name,
-                       r.full_name AS reviewed_by_name
+                       r.full_name AS reviewed_by_name, p.full_name AS posted_by_name
                 FROM member_onboarding_batches b
                 LEFT JOIN users c ON c.user_id = b.created_by
                 LEFT JOIN users r ON r.user_id = b.reviewed_by
+                LEFT JOIN users p ON p.user_id = b.posted_by
                 ORDER BY b.batch_id DESC
             `);
             return res.json({ success: true, data: rows });
         } catch (error) {
             if (onboardingSchemaMissing(error)) return res.status(503).json({ success: false, migrationRequired: "backend/sql/005_member_onboarding_staging.sql", message: "Member onboarding staging tables are not installed." });
+            if (error.code === "ER_BAD_FIELD_ERROR") return res.status(503).json({ success: false, migrationRequired: "backend/sql/026_member_onboarding_posting.sql", message: "Member onboarding posting audit fields are not installed." });
             return res.status(500).json({ success: false, message: "Unable to load onboarding batches." });
         }
     }
@@ -603,6 +611,123 @@ router.post(
             if (error.code === "ER_DUP_ENTRY") return res.status(409).json({ success: false, message: "This exact workbook has already been staged." });
             if (onboardingSchemaMissing(error)) return res.status(503).json({ success: false, migrationRequired: "backend/sql/005_member_onboarding_staging.sql", message: "Member onboarding staging tables are not installed." });
             return res.status(422).json({ success: false, message: `Unable to stage the onboarding workbook: ${error.message}` });
+        } finally {
+            connection.release();
+        }
+    }
+);
+
+router.post(
+    "/imports/batches/:batchId/post",
+    authenticateToken,
+    requireRole("Super Administrator", "Manager"),
+    async (req, res) => {
+        const batchId = Number(req.params.batchId);
+        if (!Number.isInteger(batchId) || batchId <= 0) return res.status(400).json({ success: false, message: "A valid onboarding batch is required." });
+        const connection = await pool.getConnection();
+        try {
+            await connection.beginTransaction();
+            const [batches] = await connection.query(`
+                SELECT batch_id, status, invalid_count
+                FROM member_onboarding_batches
+                WHERE batch_id = ?
+                FOR UPDATE
+            `, [batchId]);
+            if (!batches.length) {
+                await connection.rollback();
+                return res.status(404).json({ success: false, message: "Onboarding batch not found." });
+            }
+            if (batches[0].status !== "approved") {
+                await connection.rollback();
+                return res.status(409).json({ success: false, message: "Only an approved, unposted onboarding batch can be posted." });
+            }
+            if (Number(batches[0].invalid_count) > 0) {
+                await connection.rollback();
+                return res.status(409).json({ success: false, message: "Batches containing invalid rows cannot be posted." });
+            }
+            const [stagedRows] = await connection.query(`
+                SELECT row_id, source_row, payload_json, validation_status
+                FROM member_onboarding_rows
+                WHERE batch_id = ? AND row_type = 'member' AND source_row > 1
+                ORDER BY source_row
+                FOR UPDATE
+            `, [batchId]);
+            if (!stagedRows.length || stagedRows.some((row) => row.validation_status === "invalid")) {
+                await connection.rollback();
+                return res.status(409).json({ success: false, message: "The batch has no postable member rows or contains an invalid row." });
+            }
+
+            const [accountTypes] = await connection.query(`
+                SELECT account_type_id, code FROM member_account_types
+                WHERE code IN ('ORD_SAV', 'TGT_SAV', 'SHARES') AND is_active = TRUE
+            `);
+            if (accountTypes.length !== 3) throw new Error("Required member account types are not fully configured.");
+            const [ranks] = await connection.query("SELECT rank_id, rank_code FROM nis_ranks WHERE is_active = TRUE");
+            const rankIds = new Map(ranks.map((rank) => [normalizeImportHeader(rank.rank_code), rank.rank_id]));
+            let postedCount = 0;
+
+            for (const row of stagedRows) {
+                const data = typeof row.payload_json === "string" ? JSON.parse(row.payload_json) : row.payload_json;
+                const membershipNo = String(data.membershipNo || "").trim().toUpperCase();
+                const specialMember = /^(YES|Y|TRUE|1)$/i.test(String(data.specialMember ?? "").trim());
+                const membershipPattern = specialMember ? /^OS\/AS\/\d{2}\/\d{3}$/ : /^OS\/A\/\d{2}\/\d{3}$/;
+                if (!membershipPattern.test(membershipNo)) throw new Error(`Row ${row.source_row}: membership number does not match the ${specialMember ? "OS/AS/YY/NNN" : "OS/A/YY/NNN"} format.`);
+                const joinedDate = importDate(data.joinedDate);
+                if (!joinedDate || !data.firstName || !data.lastName || !data.phone) throw new Error(`Row ${row.source_row}: membership number, names, phone, and joined date are required.`);
+                const gender = String(data.gender || "").trim().toLowerCase();
+                if (gender && !["male", "female", "other", "prefer_not_to_say"].includes(gender)) throw new Error(`Row ${row.source_row}: gender value is not supported.`);
+                const rankCode = String(data.rankCode || "").trim();
+                const rankId = specialMember || !rankCode ? null : rankIds.get(normalizeImportHeader(rankCode));
+                if (rankCode && !specialMember && !rankId) throw new Error(`Row ${row.source_row}: rank ${rankCode} is not configured or active.`);
+                const salaryValue = specialMember || data.actualMonthlySalary === null || data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
+                if (salaryValue !== null && (!Number.isFinite(salaryValue) || salaryValue <= 0)) throw new Error(`Row ${row.source_row}: actual monthly salary must be a positive amount.`);
+                const command = String(data.command || data.branchCode || "").trim();
+                const [memberResult] = await connection.query(`
+                    INSERT INTO members (
+                        branch_id, membership_no, is_special_member, service_number,
+                        first_name, middle_name, last_name, phone, email, gender,
+                        date_of_birth, first_appointment_date, address, occupation, employer,
+                        command_name, joined_date, rank_id, actual_monthly_salary,
+                        next_of_kin_name, next_of_kin_relationship, next_of_kin_phone,
+                        next_of_kin_email, next_of_kin_address, status
+                    ) VALUES (
+                        NULL, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active'
+                    )
+                `, [
+                    membershipNo, specialMember, String(data.firstName).trim(), String(data.middleName || "").trim() || null,
+                    String(data.lastName).trim(), String(data.phone).trim(), String(data.email || "").trim() || null,
+                    gender || null, importDate(data.dateOfBirth) || null, String(data.address || "").trim() || null,
+                    String(data.occupation || "").trim() || null, String(data.employer || "").trim() || null,
+                    command || null, joinedDate, rankId, salaryValue,
+                    String(data.nextOfKinName || "").trim() || null, String(data.nextOfKinRelationship || "").trim() || null,
+                    String(data.nextOfKinPhone || "").trim() || null, String(data.nextOfKinEmail || "").trim() || null,
+                    String(data.nextOfKinAddress || "").trim() || null
+                ]);
+                const memberId = memberResult.insertId;
+                for (const accountType of accountTypes) {
+                    await connection.query(`
+                        INSERT INTO member_accounts (member_id, account_type_id, account_no, opened_date, status)
+                        VALUES (?, ?, ?, ?, 'active')
+                    `, [memberId, accountType.account_type_id, `${membershipNo}-${accountType.code}`, joinedDate]);
+                }
+                await connection.query("UPDATE member_onboarding_rows SET created_member_id = ? WHERE row_id = ?", [memberId, row.row_id]);
+                postedCount += 1;
+            }
+
+            await connection.query(`
+                UPDATE member_onboarding_batches
+                SET status = 'posted', posted_by = ?, posted_at = CURRENT_TIMESTAMP, posted_member_count = ?
+                WHERE batch_id = ? AND status = 'approved'
+            `, [req.user.userId, postedCount, batchId]);
+            await connection.commit();
+            return res.json({ success: true, message: `${postedCount} member record(s) and their standard accounts were created. No financial history or onboarding charges were posted.`, batchId, postedMembers: postedCount });
+        } catch (error) {
+            await connection.rollback();
+            if (onboardingSchemaMissing(error)) return res.status(503).json({ success: false, migrationRequired: "backend/sql/005_member_onboarding_staging.sql", message: "Member onboarding staging tables are not installed." });
+            if (error.code === "ER_BAD_FIELD_ERROR" && /is_special_member/i.test(error.message || "")) return res.status(503).json({ success: false, migrationRequired: "backend/sql/025_special_retired_members.sql", message: "Special-member classification is not installed. Apply migration 025 before posting this batch." });
+            if (error.code === "ER_BAD_FIELD_ERROR" && /posted_|created_member_id/i.test(error.message || "")) return res.status(503).json({ success: false, migrationRequired: "backend/sql/026_member_onboarding_posting.sql", message: "Member onboarding posting fields are not installed." });
+            if (error.code === "ER_DUP_ENTRY") return res.status(409).json({ success: false, message: "Posting stopped because a membership number, phone, email, or account number is already in use. No members from this batch were created." });
+            return res.status(422).json({ success: false, message: error.message || "Unable to post the onboarding batch." });
         } finally {
             connection.release();
         }

@@ -13,6 +13,7 @@ function Reports() {
     const [loading, setLoading] = useState(true);
     const [working, setWorking] = useState(false);
     const [error, setError] = useState("");
+    const [successMessage, setSuccessMessage] = useState("");
     const [historicalPreview, setHistoricalPreview] = useState(null);
     const [historicalFile, setHistoricalFile] = useState(null);
     const [stagedBatch, setStagedBatch] = useState(null);
@@ -24,6 +25,7 @@ function Reports() {
     const [memberReviewNotes, setMemberReviewNotes] = useState({});
     const storedUser = JSON.parse(localStorage.getItem("user") || "null");
     const canApproveHistorical = (storedUser?.roles || []).some((role) => ["Super Administrator", "Manager", "Financial Secretary"].includes(role));
+    const canPostMembers = (storedUser?.roles || []).some((role) => ["Super Administrator", "Manager"].includes(role));
     const canManageHistoricalBalances = (storedUser?.roles || []).some((role) => ["Super Administrator", "Financial Secretary"].includes(role));
 
     useEffect(() => {
@@ -179,14 +181,32 @@ function Reports() {
         } finally { setWorking(false); }
     };
 
+    const postMemberOnboardingBatch = async (batchId) => {
+        setWorking(true); setError(""); setSuccessMessage("");
+        try {
+            const { data } = await api.post(`/members/imports/batches/${batchId}/post`);
+            setSuccessMessage(data.message || "Approved member batch posted successfully.");
+            await loadMemberOnboardingBatches();
+            await Promise.all([api.get("/members"), api.get("/periods")]).then(([memberResponse, periodResponse]) => {
+                setMembers(memberResponse.data.members || memberResponse.data.data || []);
+                setPeriods(periodResponse.data.periods || []);
+            });
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to post the approved member batch.");
+        } finally { setWorking(false); }
+    };
+
     return <DashboardLayout>
         <div className="page-header"><div><span className="section-eyebrow">Reporting</span><h2>Reports Center</h2><p>Generate cooperative statements, arrears schedules, account histories, and official PDFs.</p></div></div>
         {error && <div className="form-alert error">{error}</div>}
+        {successMessage && <div className="form-alert loan-success">{successMessage}</div>}
         <div className="reports-filter dashboard-panel">
             <label className="payment-field"><span>Member</span><select value={memberId} onChange={(event) => setMemberId(event.target.value)} disabled={loading}><option value="">Select member</option>{members.map((member) => <option key={member.member_id || member.memberId} value={member.member_id || member.memberId}>{member.membership_no || member.membershipNo} — {memberName(member)}</option>)}</select></label>
             <label className="payment-field"><span>Cooperative period</span><select value={periodId} onChange={(event) => setPeriodId(event.target.value)} disabled={loading}><option value="">Select period</option>{periods.map((period) => <option key={period.periodId} value={period.periodId}>{period.periodName} ({period.startDate} to {period.endDate})</option>)}</select></label>
             <label className="payment-field"><span>Portfolio reports as at</span><input type="date" value={externalAsOf} onChange={(event) => setExternalAsOf(event.target.value)} /></label>
         </div>
+
+        {canPostMembers && memberOnboardingBatches.some((batch) => batch.status === "approved") && <div className="dashboard-panel report-result"><div className="panel-header"><div><span className="section-eyebrow">Approved onboarding</span><h3>Post member records</h3></div></div><p>Posting creates active member profiles and their standard accounts. It does not import savings, shares, balances, loans, or transaction history.</p>{memberOnboardingBatches.filter((batch) => batch.status === "approved").map((batch) => <div className="report-actions" key={batch.batch_id}><span>{batch.original_file_name} · {batch.member_record_count} members approved</span><button className="primary-button" disabled={working || Number(batch.invalid_count) > 0} onClick={() => postMemberOnboardingBatch(batch.batch_id)}>Post {batch.member_record_count} Members</button></div>)}</div>}
 
         <div className="report-card-grid">
             <div className="dashboard-panel report-card"><span className="section-eyebrow">Member + period</span><h3>Member Period Report</h3><p>Collections, savings, shares, levies, loans, Internal Business, and outstanding obligations for one period.</p><button className="primary-button" disabled={working || !memberId || !periodId} onClick={() => loadJson(`${memberName(selectedMember)} — ${selectedPeriod?.periodName}`, `/reports/members/${memberId}/periods/${periodId}`)}>Generate report</button></div>

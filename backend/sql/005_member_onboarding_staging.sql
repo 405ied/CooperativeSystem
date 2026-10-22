@@ -39,6 +39,5 @@ CREATE TABLE IF NOT EXISTS member_onboarding_rows (
         REFERENCES member_onboarding_batches(batch_id) ON DELETE RESTRICT
 ) ENGINE=InnoDB;
 
--- Intentionally no posting flag or live-table linkage. Approval confirms that
--- evidence was reviewed; a separately designed reconciliation/posting workflow
--- is required before any member or financial record can be created.
+-- Migration 026 adds a separate, audited action for creating member profiles
+-- from approved rows. Financial balances and transaction history remain excluded.
