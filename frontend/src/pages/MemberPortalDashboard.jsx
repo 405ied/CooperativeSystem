@@ -97,12 +97,38 @@ function MemberPortalDashboard() {
         navigate("/member/login", { replace: true });
     };
 
+    const preparePassportPhoto = async (file) => {
+        if (file.size <= 350 * 1024 || typeof createImageBitmap !== "function") return file;
+        let bitmap;
+        try {
+            bitmap = await createImageBitmap(file);
+            const maxDimension = 640;
+            const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+            canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+            const context = canvas.getContext("2d");
+            if (!context) return file;
+            context.fillStyle = "#fff";
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            const compressed = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+            if (!compressed || compressed.size >= file.size) return file;
+            const baseName = file.name.replace(/\.[^.]+$/, "") || "passport-photo";
+            return new File([compressed], `${baseName}.jpg`, { type: "image/jpeg", lastModified: Date.now() });
+        } catch {
+            return file;
+        } finally {
+            bitmap?.close?.();
+        }
+    };
+
     const uploadProfilePhoto = async (file) => {
         if (!file) return;
         setPhotoBusy(true); setError(""); setPhotoMessage("");
         try {
             const body = new FormData();
-            body.append("photo", file);
+            body.append("photo", await preparePassportPhoto(file));
             const { data } = await memberApi.post("/profile/photo", body);
             setPhotoMessage(data.message);
             await load();

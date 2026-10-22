@@ -127,13 +127,8 @@ const memberStatementUpload = multer({
 });
 
 const memberPhotoRoot = path.resolve(__dirname, "../../storage/private/member-profile-photos");
-fs.mkdirSync(memberPhotoRoot, { recursive: true });
 const memberPhotoUpload = multer({
-    storage: multer.diskStorage({
-        destination: memberPhotoRoot,
-        filename: (req, file, callback) => callback(null,
-            `${req.member.memberId}-${Date.now()}-${crypto.randomBytes(10).toString("hex")}${path.extname(file.originalname).toLowerCase()}`)
-    }),
+    storage: multer.memoryStorage(),
     limits: { fileSize: 3 * 1024 * 1024 },
     fileFilter: (req, file, callback) => {
         const allowed = ["image/jpeg", "image/png"];
@@ -1143,10 +1138,8 @@ router.get("/profile/photo", authenticateMember, async (req, res) => {
 });
 
 router.post("/profile/photo", authenticateMember, memberPhotoUpload.single("photo"), async (req, res) => {
-    const removeFile = (filePath) => { if (filePath) { try { fs.unlinkSync(filePath); } catch { /* file may already be absent */ } } };
     if (!req.file) return res.status(400).json({ success: false, message: "Select a JPG or PNG profile photo." });
     if (req.member.mustChangePassword) {
-        removeFile(req.file.path);
         return res.status(403).json({ success: false, code: "PASSWORD_CHANGE_REQUIRED", message: "Change your initial password first." });
     }
     const connection = await pool.getConnection();
@@ -1155,22 +1148,17 @@ router.post("/profile/photo", authenticateMember, memberPhotoUpload.single("phot
         await connection.beginTransaction();
         const [rows] = await connection.query("SELECT profile_photo_storage_key FROM members WHERE member_id = ? FOR UPDATE", [req.member.memberId]);
         if (!rows.length) {
-            await connection.rollback(); removeFile(req.file.path);
+            await connection.rollback();
             return res.status(404).json({ success: false, message: "Member not found." });
         }
-        const previousKey = rows[0].profile_photo_storage_key;
-        const photoData = fs.readFileSync(req.file.path);
+        const photoKey = `db-${req.member.memberId}-${Date.now()}-${crypto.randomBytes(10).toString("hex")}${path.extname(req.file.originalname).toLowerCase()}`;
         await connection.query(`UPDATE members SET profile_photo_file_name = ?, profile_photo_storage_key = ?,
             profile_photo_mime_type = ?, profile_photo_data = ?, profile_photo_updated_at = NOW() WHERE member_id = ?`,
-        [req.file.originalname, req.file.filename, req.file.mimetype, photoData, req.member.memberId]);
+        [req.file.originalname, photoKey, req.file.mimetype, req.file.buffer, req.member.memberId]);
         await connection.commit(); committed = true;
-        if (previousKey) {
-            const previousPath = path.resolve(memberPhotoRoot, previousKey);
-            if (previousPath.startsWith(`${memberPhotoRoot}${path.sep}`)) removeFile(previousPath);
-        }
         return res.json({ success: true, message: "Profile photo updated successfully." });
     } catch (error) {
-        if (!committed) { await connection.rollback(); removeFile(req.file.path); }
+        if (!committed) await connection.rollback();
         return res.status(500).json({ success: false, message: error.message || "Unable to update profile photo." });
     } finally { connection.release(); }
 });
