@@ -32,6 +32,8 @@ const memberImportHeaderIndex = (headers) => {
     if (!map.has("COMMAND") && map.has("BRANCH CODE")) map.set("COMMAND", map.get("BRANCH CODE"));
     return map;
 };
+const isSpecialMemberImport = (flag, membershipNo) =>
+    /^(YES|Y|TRUE|1)$/i.test(String(flag ?? "").trim()) || /^OS\/AS\//i.test(String(membershipNo ?? "").trim());
 const importDate = (value) => {
     if (!value) return "";
     const date = value instanceof Date ? value : new Date(value);
@@ -62,7 +64,7 @@ function stagingRowsFromWorkbook(workbook, referenceData) {
         data.joinedDate = importDate(data.joinedDate);
         data.dateOfBirth = importDate(data.dateOfBirth);
         data.actualMonthlySalary = data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
-        data.specialMember = /^(YES|Y|TRUE|1)$/i.test(String(data.specialMember || "").trim());
+        data.specialMember = isSpecialMemberImport(data.specialMember, data.membershipNo);
         data.gender = String(data.gender || "").trim().toLowerCase();
         const errors = [];
         const warnings = [];
@@ -81,7 +83,7 @@ function stagingRowsFromWorkbook(workbook, referenceData) {
         if (!data.specialMember && data.rankCode && !referenceData.validRanks.has(normalizeImportHeader(data.rankCode))) errors.push("Rank Code is not configured or active.");
         if (data.branchCode && !referenceData.validBranches.has(normalizeImportHeader(data.branchCode))) errors.push("Branch Code is not configured or active.");
         if (data.actualMonthlySalary !== null && (!Number.isFinite(data.actualMonthlySalary) || data.actualMonthlySalary <= 0)) errors.push("Actual Monthly Salary must be a positive amount.");
-        if (data.specialMember) warnings.push("Special retired member: DSI eligibility salary cap will be used; no personal service rank or salary is recorded.");
+        if (data.specialMember) warnings.push("OS/AS special retired member: DSI eligibility salary cap will be used. Rank Code and Actual Monthly Salary values are not recorded as personal rank or salary.");
         else if (!data.rankCode && !data.actualMonthlySalary) warnings.push("Rank and actual salary are both missing; loan eligibility will remain unavailable.");
         if (!data.nextOfKinName || !data.nextOfKinPhone) warnings.push("Next-of-kin name or phone is incomplete.");
         return { sheetName: "Existing Members", rowType: "member", sourceRow: index + 2, membershipNo: data.membershipNo, payload: data, errors, warnings, validationStatus: errors.length ? "invalid" : warnings.length ? "review" : "valid" };
@@ -501,7 +503,7 @@ router.post(
                 data.joinedDate = importDate(data.joinedDate);
                 data.dateOfBirth = importDate(data.dateOfBirth);
                 data.actualMonthlySalary = data.actualMonthlySalary === "" ? null : Number(data.actualMonthlySalary);
-                data.specialMember = /^(YES|Y|TRUE|1)$/i.test(String(data.specialMember || "").trim());
+                data.specialMember = isSpecialMemberImport(data.specialMember, data.membershipNo);
                 data.gender = String(data.gender || "").trim().toLowerCase();
                 const errors = [];
                 const warnings = [];
@@ -522,7 +524,7 @@ router.post(
                 if (!data.specialMember && data.rankCode && !validRanks.has(normalizeImportHeader(data.rankCode))) errors.push("Rank Code is not configured or active.");
                 if (data.branchCode && !validBranches.has(normalizeImportHeader(data.branchCode))) errors.push("Branch Code is not configured or active.");
                 if (data.actualMonthlySalary !== null && (!Number.isFinite(data.actualMonthlySalary) || data.actualMonthlySalary <= 0)) errors.push("Actual Monthly Salary must be a positive amount.");
-                if (data.specialMember) warnings.push("Special retired member: DSI eligibility salary cap will be used; no personal service rank or salary is recorded.");
+                if (data.specialMember) warnings.push("OS/AS special retired member: DSI eligibility salary cap will be used. Rank Code and Actual Monthly Salary values are not recorded as personal rank or salary.");
                 else if (!data.rankCode && !data.actualMonthlySalary) warnings.push("Rank and actual salary are both missing; loan eligibility will remain unavailable.");
                 if (!data.nextOfKinName || !data.nextOfKinPhone) warnings.push("Next-of-kin name or phone is incomplete.");
                 return { sourceRow: index + 2, data, errors, warnings, validationStatus: errors.length ? "invalid" : warnings.length ? "review" : "valid" };
@@ -669,7 +671,7 @@ router.post(
             for (const row of stagedRows) {
                 const data = typeof row.payload_json === "string" ? JSON.parse(row.payload_json) : row.payload_json;
                 const membershipNo = String(data.membershipNo || "").trim().toUpperCase();
-                const specialMember = /^(YES|Y|TRUE|1)$/i.test(String(data.specialMember ?? "").trim());
+                const specialMember = isSpecialMemberImport(data.specialMember, data.membershipNo);
                 const membershipPattern = specialMember ? /^OS\/AS\/\d{2}\/\d{3}$/ : /^OS\/A\/\d{2}\/\d{3}$/;
                 if (!membershipPattern.test(membershipNo)) throw new Error(`Row ${row.source_row}: membership number does not match the ${specialMember ? "OS/AS/YY/NNN" : "OS/A/YY/NNN"} format.`);
                 const joinedDate = importDate(data.joinedDate);
