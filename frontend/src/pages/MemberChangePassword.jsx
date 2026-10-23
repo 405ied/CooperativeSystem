@@ -33,7 +33,7 @@ function MemberChangePassword() {
     return (
         <main className="member-login-page">
             <section className="member-login-card">
-                <div className="member-login-mark">NA</div>
+                <div className="member-login-mark"><img src="/cooperative-logo.jpg" alt="NIS Al-Ameen Cooperative logo" /></div>
                 <p className="member-eyebrow">Secure your account</p>
                 <h1>Choose a private password</h1>
                 <p className="member-login-intro">
