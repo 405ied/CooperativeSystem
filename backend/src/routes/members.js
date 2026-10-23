@@ -937,6 +937,7 @@ router.get(
                 success: true,
                 canEdit: (req.user.roles || []).some((role) => memberRecordEditRoles.includes(role)),
                 canEditJoiningDate: (req.user.roles || []).some((role) => ["Super Administrator", "Financial Secretary"].includes(role)),
+                canCorrectMembershipNumber: (req.user.roles || []).includes("Super Administrator"),
                 member: {
                     memberId: member.member_id, membershipNo: member.membership_no,
                     serviceNumber: member.service_number, firstName: member.first_name,
@@ -1037,6 +1038,130 @@ router.get("/:memberId/profile/photo", authenticateToken, requireRole(...memberR
         return res.send(rows[0].profile_photo_data);
     } catch (error) {
         return res.status(500).json({ success: false, message: "Unable to retrieve the profile photo." });
+    }
+});
+
+router.patch("/:memberId/membership-number", authenticateToken, requireRole("Super Administrator"), async (req, res) => {
+    const memberId = Number(req.params.memberId);
+    const requestedNumber = String(req.body?.membershipNo || "").trim().toUpperCase().replace(/\s+/g, "");
+    const reason = String(req.body?.reason || "").trim();
+    if (!Number.isInteger(memberId) || memberId <= 0) {
+        return res.status(400).json({ success: false, message: "A valid member ID is required." });
+    }
+    if (requestedNumber.length > 32 || !/^OS\/(?:A|AS)\/\d{2}\/\d{3}$/.test(requestedNumber)) {
+        return res.status(400).json({ success: false, message: "Use the full membership number in OS/A/YY/NNN or OS/AS/YY/NNN format." });
+    }
+    if (reason.length < 8 || reason.length > 500) {
+        return res.status(400).json({ success: false, message: "Enter a correction reason between 8 and 500 characters." });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [members] = await connection.query(
+            "SELECT member_id, membership_no, is_special_member FROM members WHERE member_id = ? FOR UPDATE",
+            [memberId]
+        );
+        if (!members.length) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Member not found." });
+        }
+        const currentNumber = String(members[0].membership_no || "").toUpperCase();
+        const specialNumber = requestedNumber.startsWith("OS/AS/");
+        if (Boolean(members[0].is_special_member) !== specialNumber) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: "The membership number prefix must match this member’s membership type." });
+        }
+        if (requestedNumber === currentNumber) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: "The member already has that membership number." });
+        }
+
+        const [oldAliasOwners] = await connection.query(
+            "SELECT member_id FROM member_membership_aliases WHERE membership_no_alias = ? AND member_id <> ? LIMIT 1 FOR UPDATE",
+            [currentNumber, memberId]
+        );
+        if (oldAliasOwners.length) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "The current number is already retained as another member’s login alias. Resolve the alias before correcting this record." });
+        }
+        const [numberOwners] = await connection.query(
+            "SELECT member_id FROM members WHERE membership_no = ? AND member_id <> ? LIMIT 1 FOR UPDATE",
+            [requestedNumber, memberId]
+        );
+        if (numberOwners.length) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "That full membership number is already assigned to another member." });
+        }
+        const [aliasOwners] = await connection.query(
+            "SELECT member_id FROM member_membership_aliases WHERE membership_no_alias = ? AND member_id <> ? LIMIT 1 FOR UPDATE",
+            [requestedNumber, memberId]
+        );
+        if (aliasOwners.length) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "That number is still retained as another member’s login alias. Resolve the alias before reassigning it." });
+        }
+        const [usernameOwners] = await connection.query(
+            "SELECT member_id FROM member_portal_accounts WHERE username = ? AND member_id <> ? LIMIT 1 FOR UPDATE",
+            [requestedNumber, memberId]
+        );
+        if (usernameOwners.length) {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "That number is already used as another member’s portal username." });
+        }
+
+        const [accounts] = await connection.query(
+            "SELECT account_no FROM member_accounts WHERE member_id = ? AND account_no LIKE CONCAT(?, '%') FOR UPDATE",
+            [memberId, currentNumber]
+        );
+        const proposedAccountNumbers = accounts.map(({ account_no }) => {
+            const number = String(account_no);
+            return `${requestedNumber}${number.slice(currentNumber.length)}`;
+        });
+        if (proposedAccountNumbers.length) {
+            const placeholders = proposedAccountNumbers.map(() => "?").join(",");
+            const [accountOwners] = await connection.query(
+                `SELECT member_id FROM member_accounts WHERE account_no IN (${placeholders}) AND member_id <> ? LIMIT 1 FOR UPDATE`,
+                [...proposedAccountNumbers, memberId]
+            );
+            if (accountOwners.length) {
+                await connection.rollback();
+                return res.status(409).json({ success: false, message: "Changing this number would duplicate another member’s account number." });
+            }
+        }
+
+        await connection.query(
+            "INSERT IGNORE INTO member_membership_aliases (member_id, membership_no_alias) VALUES (?, ?)",
+            [memberId, currentNumber]
+        );
+        await connection.query(
+            "UPDATE member_accounts SET account_no = CONCAT(?, SUBSTRING(account_no, CHAR_LENGTH(?) + 1)) WHERE member_id = ? AND account_no LIKE CONCAT(?, '%')",
+            [requestedNumber, currentNumber, memberId, currentNumber]
+        );
+        await connection.query("UPDATE member_portal_accounts SET username = ? WHERE member_id = ?", [requestedNumber, memberId]);
+        await connection.query("UPDATE members SET membership_no = ? WHERE member_id = ?", [requestedNumber, memberId]);
+        await connection.query(
+            "INSERT INTO member_profile_change_log (member_id, changed_by, changed_fields) VALUES (?, ?, ?)",
+            [memberId, req.user.userId, JSON.stringify({ membershipNumber: { from: currentNumber, to: requestedNumber }, reason })]
+        );
+        await connection.commit();
+        return res.json({
+            success: true,
+            membershipNo: requestedNumber,
+            message: `Membership number corrected from ${currentNumber} to ${requestedNumber}. Linked account numbers and portal username were updated.`
+        });
+    } catch (error) {
+        await connection.rollback();
+        console.error("Membership number correction error:", error);
+        if (error.code === "ER_DUP_ENTRY") {
+            return res.status(409).json({ success: false, message: "The new membership or linked account number is already in use. No changes were saved." });
+        }
+        if (error.code === "ER_NO_SUCH_TABLE") {
+            return res.status(503).json({ success: false, message: "Membership alias or profile audit tables are not installed. Ask the database administrator to apply the required member profile migrations." });
+        }
+        return res.status(500).json({ success: false, message: "Unable to correct the membership number. No changes were saved." });
+    } finally {
+        connection.release();
     }
 });
 

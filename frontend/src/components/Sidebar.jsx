@@ -1,6 +1,6 @@
 import { NavLink } from "react-router-dom";
 
-function Sidebar() {
+function Sidebar({ mobileOpen = false, onNavigate = () => {} }) {
     let user = {};
     try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch { user = {}; }
     const roles = user.roles || (user.role ? [user.role] : []);
@@ -11,17 +11,16 @@ function Sidebar() {
             : "sidebar-link";
 
     return (
-        <aside className="sidebar">
+        <aside id="admin-navigation" className={`sidebar${mobileOpen ? " mobile-open" : ""}`} aria-label="Main navigation">
 
             <div className="sidebar-brand">
-                <div className="sidebar-logo">
-                    NA
-                </div>
+                <img className="sidebar-logo" src="/cooperative-logo.jpg" alt="NIS Al-Ameen Cooperative Society logo" />
 
                 <div>
                     <h2>NIS Al-Ameen</h2>
                     <p>Cooperative System</p>
                 </div>
+                <button type="button" className="mobile-nav-close" aria-label="Close navigation menu" onClick={onNavigate}>×</button>
             </div>
 
             <nav className="sidebar-nav">
@@ -29,6 +28,7 @@ function Sidebar() {
                 <NavLink
                     to="/dashboard"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>▦</span>
                     Dashboard
@@ -37,6 +37,7 @@ function Sidebar() {
                 <NavLink
                     to="/members"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>♙</span>
                     Members
@@ -45,6 +46,7 @@ function Sidebar() {
                 <NavLink
                     to="/collections"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>₦</span>
                     Collections
@@ -53,6 +55,7 @@ function Sidebar() {
                 <NavLink
                     to="/loans"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>◎</span>
                     Loans
@@ -61,6 +64,7 @@ function Sidebar() {
                 <NavLink
                     to="/member-access"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>▣</span>
                     Member Portal Access
@@ -69,6 +73,7 @@ function Sidebar() {
                 <NavLink
                     to="/business"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>▣</span>
                     Internal Business
@@ -77,6 +82,7 @@ function Sidebar() {
                 <NavLink
                     to="/external-business"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>▧</span>
                     External Business
@@ -85,6 +91,7 @@ function Sidebar() {
                 <NavLink
                     to="/periods"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>◫</span>
                     Cooperative Periods
@@ -93,12 +100,13 @@ function Sidebar() {
                 <NavLink
                     to="/reports"
                     className={linkClass}
+                    onClick={onNavigate}
                 >
                     <span>▤</span>
                     Reports
                 </NavLink>
 
-                {isSuperAdmin && <NavLink to="/admin-security" className={linkClass}>
+                {isSuperAdmin && <NavLink to="/admin-security" className={linkClass} onClick={onNavigate}>
                     <span>⚙</span>
                     Admin Security
                 </NavLink>}

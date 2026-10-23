@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 
-function Topbar() {
+function Topbar({ mobileNavOpen = false, onMenuClick = () => {} }) {
     const navigate =
         useNavigate();
 
@@ -26,7 +26,12 @@ function Topbar() {
     return (
         <header className="topbar">
 
-            <div>
+            <div className="topbar-start">
+                <button type="button" className="mobile-menu-button" aria-label={mobileNavOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={mobileNavOpen} aria-controls="admin-navigation" onClick={onMenuClick}>
+                    <span aria-hidden="true">☰</span>
+                </button>
+                <img className="topbar-brand-mark" src="/cooperative-logo.jpg" alt="" />
+                <div className="topbar-heading">
                 <h1>
                     Management Dashboard
                 </h1>
@@ -34,6 +39,7 @@ function Topbar() {
                 <p>
                     Cooperative financial overview
                 </p>
+                </div>
             </div>
 
 
