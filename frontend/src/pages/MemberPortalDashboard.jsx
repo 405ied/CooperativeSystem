@@ -64,6 +64,20 @@ function MemberPortalDashboard() {
             if (account.category === "target_savings") result.target += account.balance;
             if (account.category === "share_capital") result.shares += account.balance;
         }
+        const opening = portal?.openingBalances || {};
+        const loans = Number(portal?.financing?.outstanding || 0)
+            + Number(opening.normalLoanOutstanding || 0)
+            + Number(opening.compassionLoanOutstanding || 0);
+        const business = Number(portal?.internalBusiness?.outstanding || 0)
+            + Number(opening.internalBusinessOutstanding || 0);
+        const otherLiabilities = Number(opening.externalBusinessOutstanding || 0)
+            + Number(opening.otherMemberLiability || 0);
+        result.otherAssets = Number(opening.otherMemberAsset || 0);
+        result.liabilities = loans + business + otherLiabilities;
+        result.loans = loans;
+        result.business = business;
+        result.otherLiabilities = otherLiabilities;
+        result.assets = result.savings + result.target + result.shares + result.otherAssets;
         return result;
     }, [portal]);
 
@@ -191,8 +205,11 @@ function MemberPortalDashboard() {
                     <article><span>Ordinary savings</span><strong>{money(totals.savings)}</strong></article>
                     <article><span>Iléya or Ramadan Savings</span><strong>{money(totals.target)}</strong></article>
                     <article><span>Share capital</span><strong>{money(totals.shares)}</strong></article>
-                    <article><span>Loan outstanding</span><strong>{money(portal.financing.outstanding)}</strong><small>{portal.financing.count} active account(s)</small></article>
-                    <article><span>Business outstanding</span><strong>{money(portal.internalBusiness.outstanding)}</strong><small>{portal.internalBusiness.count} active account(s)</small></article>
+                    <article><span>Total assets</span><strong>{money(totals.assets)}</strong><small>Includes other opening assets</small></article>
+                    <article><span>Loan liabilities</span><strong>{money(totals.loans)}</strong><small>{portal.financing.count} active account(s) plus posted opening balances</small></article>
+                    <article><span>Business liabilities</span><strong>{money(totals.business)}</strong><small>{portal.internalBusiness.count} active account(s) plus posted opening balance</small></article>
+                    <article><span>Other liabilities</span><strong>{money(totals.otherLiabilities)}</strong><small>External business and other opening liabilities</small></article>
+                    <article><span>Total liabilities</span><strong>{money(totals.liabilities)}</strong></article>
                 </section>
 
                 <section className="member-action-panel">

@@ -1,4 +1,6 @@
 const express = require("express");
+const multer = require("multer");
+const XLSX = require("xlsx");
 const pool = require("../db");
 const { ensureMemberObligations } = require("../services/memberObligations");
 
@@ -8,6 +10,7 @@ const {
 } = require("../middleware/auth");
 
 const router = express.Router();
+const scheduledPaymentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 /*
 |--------------------------------------------------------------------------
@@ -3374,6 +3377,140 @@ router.post(
     postMemberPayment
 );
 
+router.post("/scheduled-payments/upload", authenticateToken,
+    requireRole("Super Administrator", "Manager", "Accountant", "Cashier"),
+    scheduledPaymentUpload.single("scheduleFile"), async (req, res) => {
+        const file = req.file;
+        try {
+            const paymentDate = String(req.body.paymentDate || "").trim();
+            const scheduleReference = String(req.body.scheduleReference || "").trim();
+            const bankAccountId = Number(req.body.bankAccountId);
+            if (!file) return res.status(400).json({ success: false, message: "Choose a CSV or Excel schedule file." });
+            if (!/\.(csv|xlsx|xls)$/i.test(file.originalname)) return res.status(400).json({ success: false, message: "Schedule must be a CSV or Excel file (.csv, .xlsx or .xls)." });
+            const parsedPaymentDate = /^\d{4}-\d{2}-\d{2}$/.test(paymentDate)
+                ? new Date(`${paymentDate}T00:00:00Z`)
+                : null;
+            if (!parsedPaymentDate || !Number.isFinite(parsedPaymentDate.getTime()) || parsedPaymentDate.toISOString().slice(0, 10) !== paymentDate) {
+                return res.status(400).json({ success: false, message: "Enter a valid payment date." });
+            }
+            if (!scheduleReference || scheduleReference.length > 90) return res.status(400).json({ success: false, message: "Enter a schedule reference of up to 90 characters." });
+            if (!Number.isInteger(bankAccountId) || bankAccountId <= 0) return res.status(400).json({ success: false, message: "Select the cooperative bank account that received the deductions." });
+
+            const workbook = XLSX.read(file.buffer, { type: "buffer" });
+            const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+            if (!firstSheet) return res.status(400).json({ success: false, message: "The schedule file has no worksheet." });
+            const records = XLSX.utils.sheet_to_json(firstSheet, { defval: "" });
+            if (!records.length) return res.status(400).json({ success: false, message: "The schedule file has no payment rows." });
+
+            const normalizedKey = (key) => String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
+            const membershipHeaders = new Set(["membershipnumber", "membershipno", "membernumber", "memberno"]);
+            const amountHeaders = new Set(["amount", "deductionamount", "scheduledamount"]);
+            const rows = records.map((record, index) => {
+                const values = Object.entries(record);
+                const membershipNo = String(values.find(([key]) => membershipHeaders.has(normalizedKey(key)))?.[1] || "").trim().toUpperCase();
+                const amountValue = values.find(([key]) => amountHeaders.has(normalizedKey(key)))?.[1];
+                const amount = Number(String(amountValue ?? "").replace(/[,₦\s]/g, ""));
+                return { rowNumber: index + 2, membershipNo, amount, hasAmount: String(amountValue ?? "").trim() !== "" };
+            }).filter((row) => row.membershipNo || row.hasAmount);
+            if (!rows.length) return res.status(400).json({ success: false, message: "No payment rows found. Use columns named Membership Number and Amount." });
+
+            const seen = new Set();
+            const issues = [];
+            for (const row of rows) {
+                if (!row.membershipNo) issues.push(`Row ${row.rowNumber}: membership number is missing.`);
+                if (!Number.isFinite(row.amount) || row.amount <= 0) issues.push(`Row ${row.rowNumber}: amount must be greater than zero.`);
+                if (row.membershipNo && seen.has(row.membershipNo)) issues.push(`Row ${row.rowNumber}: ${row.membershipNo} appears more than once.`);
+                if (row.membershipNo) seen.add(row.membershipNo);
+                row.externalReference = `${scheduleReference} / ${row.membershipNo}`;
+                if (row.externalReference.length > 150) issues.push(`Row ${row.rowNumber}: the schedule reference and membership number exceed the reference limit.`);
+            }
+
+            const [bankRows] = await pool.query("SELECT bank_account_id FROM bank_accounts WHERE bank_account_id = ? AND is_active = TRUE LIMIT 1", [bankAccountId]);
+            if (!bankRows.length) issues.push("The selected cooperative bank account is inactive or invalid.");
+            await pool.query("INSERT IGNORE INTO payment_methods (code, name, is_active) VALUES ('BANK_SCHEDULE', 'Scheduled Bank Deduction', TRUE)");
+            const [methodRows] = await pool.query("SELECT payment_method_id FROM payment_methods WHERE code = 'BANK_SCHEDULE' AND is_active = TRUE LIMIT 1");
+            if (!methodRows.length) issues.push("Scheduled Bank Deduction is not configured.");
+
+            const [memberRows] = await pool.query(`
+                SELECT m.member_id, m.membership_no, m.status, mma.membership_no_alias
+                FROM members m LEFT JOIN member_membership_aliases mma ON mma.member_id = m.member_id
+            `);
+            const membersByNo = new Map();
+            for (const member of memberRows) {
+                membersByNo.set(String(member.membership_no || "").toUpperCase(), member);
+                if (member.membership_no_alias) membersByNo.set(String(member.membership_no_alias).toUpperCase(), member);
+            }
+            for (const row of rows) {
+                row.member = membersByNo.get(row.membershipNo);
+                if (row.membershipNo && (!row.member || row.member.status !== "active")) issues.push(`Row ${row.rowNumber}: ${row.membershipNo} is not an active member.`);
+                if (row.member) {
+                    const [existing] = await pool.query(`
+                        SELECT pending_deposit_id FROM pending_member_deposits
+                        WHERE member_id = ? AND payment_date = ? AND external_reference = ? AND status <> 'cancelled'
+                        LIMIT 1
+                    `, [row.member.member_id, paymentDate, row.externalReference]);
+                    if (existing.length) issues.push(`Row ${row.rowNumber}: ${row.membershipNo} is already recorded for this schedule and payment date.`);
+                }
+            }
+            if (issues.length) return res.status(400).json({ success: false, message: issues.slice(0, 10).join(" "), issues, rowCount: rows.length });
+
+            for (const row of rows) {
+                let previewStatus = 200;
+                let previewBody;
+                const previewResponse = { status(code) { previewStatus = code; return this; }, json(body) { previewBody = body; return this; } };
+                await postMemberPayment({ ...req, body: {
+                    memberId: row.member.member_id,
+                    paymentMethodId: methodRows[0].payment_method_id,
+                    bankAccountId,
+                    paymentDate,
+                    totalAmount: row.amount,
+                    externalReference: row.externalReference,
+                    instructions: {},
+                    disableStandingInstruction: true,
+                    previewOnly: true
+                } }, previewResponse);
+                if (previewStatus >= 400 || !previewBody?.success) {
+                    issues.push(`Row ${row.rowNumber} (${row.membershipNo}): ${previewBody?.message || "Unable to calculate member deductions."}`);
+                } else row.preview = previewBody.preview;
+            }
+            if (issues.length) return res.status(400).json({ success: false, message: issues.slice(0, 10).join(" "), issues, rowCount: rows.length });
+
+            const connection = await pool.getConnection();
+            try {
+                await connection.beginTransaction();
+                for (const row of rows) {
+                    const preview = row.preview;
+                    await connection.query(`
+                        INSERT INTO pending_member_deposits
+                            (member_id, payment_method_id, bank_account_id, payment_date, amount,
+                             protected_amount, distributable_amount, compulsory_allocations,
+                             external_reference, allocation_due_at, confirmed_by)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 72 HOUR), ?)
+                    `, [row.member.member_id, methodRows[0].payment_method_id, bankAccountId, paymentDate, row.amount,
+                        preview.protectedAmount, preview.distributableAmount, JSON.stringify(preview.allocations),
+                        row.externalReference, req.user.userId]);
+                }
+                await connection.commit();
+            } catch (error) {
+                await connection.rollback();
+                throw error;
+            } finally {
+                connection.release();
+            }
+            return res.status(201).json({
+                success: true,
+                message: `${rows.length} scheduled payment(s) uploaded. Members can now authorize their allocations.`,
+                scheduleReference,
+                paymentDate,
+                count: rows.length,
+                totalAmount: Number(rows.reduce((sum, row) => sum + row.amount, 0).toFixed(2))
+            });
+        } catch (error) {
+            console.error("Scheduled payment upload error:", error);
+            return res.status(500).json({ success: false, message: error.message || "Unable to upload scheduled payments." });
+        }
+    });
+
 router.get(
     "/receipts",
     authenticateToken,
@@ -4865,6 +5002,7 @@ router.get(
         try {
 
             const memberCollections = req.query.memberCollections === "1";
+            await pool.query("INSERT IGNORE INTO payment_methods (code, name, is_active) VALUES ('BANK_SCHEDULE', 'Scheduled Bank Deduction', TRUE)");
 
             const [paymentMethods] =
                 await connection.query(

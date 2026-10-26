@@ -4,3 +4,4 @@
 !backend/sql/024_administrator_activity.sql
 !backend/sql/025_special_retired_members.sql
 !backend/sql/026_member_onboarding_posting.sql
+!backend/sql/027_member_collection_payment_modes.sql

@@ -1320,6 +1320,18 @@ router.get("/me", authenticateMember, async (req, res) => {
             [memberId]
         );
 
+        const [openingRows] = await pool.query(`
+            SELECT ordinary_savings, target_savings, share_capital,
+                   normal_loan_outstanding, compassion_loan_outstanding,
+                   internal_business_outstanding, external_business_outstanding,
+                   other_member_asset, other_member_liability, effective_date
+            FROM member_opening_balances
+            WHERE member_id = ? AND status = 'posted'
+            LIMIT 1
+        `, [memberId]);
+
+        const opening = openingRows[0] || {};
+
         const [receiptRows] = await pool.query(
             `
             SELECT receipt_id, receipt_no, DATE_FORMAT(receipt_date, '%Y-%m-%d') AS receipt_date,
@@ -1360,11 +1372,26 @@ router.get("/me", authenticateMember, async (req, res) => {
                 })),
                 financing: {
                     count: Number(financingRows[0].account_count || 0),
-                    outstanding: Number(financingRows[0].outstanding || 0)
+                    outstanding: Number(financingRows[0].outstanding || 0),
+                    openingNormalLoan: Number(opening.normal_loan_outstanding || 0),
+                    openingCompassionLoan: Number(opening.compassion_loan_outstanding || 0)
                 },
                 internalBusiness: {
                     count: Number(businessRows[0].account_count || 0),
-                    outstanding: Number(businessRows[0].outstanding || 0)
+                    outstanding: Number(businessRows[0].outstanding || 0),
+                    openingOutstanding: Number(opening.internal_business_outstanding || 0)
+                },
+                openingBalances: {
+                    effectiveDate: opening.effective_date || null,
+                    ordinarySavings: Number(opening.ordinary_savings || 0),
+                    targetSavings: Number(opening.target_savings || 0),
+                    shareCapital: Number(opening.share_capital || 0),
+                    normalLoanOutstanding: Number(opening.normal_loan_outstanding || 0),
+                    compassionLoanOutstanding: Number(opening.compassion_loan_outstanding || 0),
+                    internalBusinessOutstanding: Number(opening.internal_business_outstanding || 0),
+                    externalBusinessOutstanding: Number(opening.external_business_outstanding || 0),
+                    otherMemberAsset: Number(opening.other_member_asset || 0),
+                    otherMemberLiability: Number(opening.other_member_liability || 0)
                 },
                 recentReceipts: receiptRows.map(row => ({
                     receiptId: row.receipt_id,

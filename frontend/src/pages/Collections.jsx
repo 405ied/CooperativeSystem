@@ -45,6 +45,9 @@ function Collections() {
     const [reversingReceipt, setReversingReceipt] = useState(null);
     const [reversalReason, setReversalReason] = useState("");
     const [reversing, setReversing] = useState(false);
+    const [scheduleFile, setScheduleFile] = useState(null);
+    const [scheduleForm, setScheduleForm] = useState({ bankAccountId: "", paymentDate: new Date().toISOString().slice(0, 10), scheduleReference: "" });
+    const [uploadingSchedule, setUploadingSchedule] = useState(false);
 
 
     const today =
@@ -147,6 +150,12 @@ function Collections() {
                     []
                 );
 
+                const availableBanks = optionData.paymentOptions?.bankAccounts || [];
+                setScheduleForm((current) => ({
+                    ...current,
+                    bankAccountId: current.bankAccountId || String(availableBanks[0]?.bankAccountId || ""),
+                }));
+
 
                 /*
                  * Default to BANK if available.
@@ -208,6 +217,34 @@ function Collections() {
                 setLoading(false);
             }
         };
+
+    const uploadSchedule = async (event) => {
+        event.preventDefault();
+        const uploadForm = event.currentTarget;
+        if (!scheduleFile) {
+            setError("Choose the bank schedule file to upload.");
+            return;
+        }
+        setUploadingSchedule(true);
+        setError("");
+        setSuccess("");
+        try {
+            const body = new FormData();
+            body.append("scheduleFile", scheduleFile);
+            body.append("bankAccountId", scheduleForm.bankAccountId);
+            body.append("paymentDate", scheduleForm.paymentDate);
+            body.append("scheduleReference", scheduleForm.scheduleReference.trim());
+            const { data } = await api.post("/collections/scheduled-payments/upload", body);
+            setSuccess(`${data.message} Reference: ${data.scheduleReference}. Total: ${money(data.totalAmount)}.`);
+            setScheduleFile(null);
+            uploadForm.reset();
+            await loadPage();
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to upload the scheduled payment file.");
+        } finally {
+            setUploadingSchedule(false);
+        }
+    };
 
 
     useEffect(
@@ -613,6 +650,36 @@ function Collections() {
                 </div>
             )}
             {success && <div className="form-alert success">{success}</div>}
+
+            <form className="dashboard-panel payment-form-panel" onSubmit={uploadSchedule}>
+                <div className="panel-header">
+                    <div>
+                        <span className="section-eyebrow">Bank schedule</span>
+                        <h3>Upload scheduled member deductions</h3>
+                        <p>Upload a CSV or Excel file with one row per member. Each deduction will be checked and added to deposits awaiting member allocation.</p>
+                    </div>
+                    <a className="secondary-button" href="/scheduled-payment-template.csv" download>Download template</a>
+                </div>
+                <div className="form-grid">
+                    <FormField label="Cooperative bank">
+                        <select required value={scheduleForm.bankAccountId} onChange={(event) => setScheduleForm((current) => ({ ...current, bankAccountId: event.target.value }))}>
+                            <option value="">Select bank</option>
+                            {bankAccounts.map((bank) => <option key={bank.bankAccountId} value={bank.bankAccountId}>{bank.bankName} · {bank.accountNumber}</option>)}
+                        </select>
+                    </FormField>
+                    <FormField label="Deduction date">
+                        <input type="date" required value={scheduleForm.paymentDate} onChange={(event) => setScheduleForm((current) => ({ ...current, paymentDate: event.target.value }))} />
+                    </FormField>
+                    <FormField label="Bank schedule reference">
+                        <input required maxLength="90" value={scheduleForm.scheduleReference} onChange={(event) => setScheduleForm((current) => ({ ...current, scheduleReference: event.target.value }))} placeholder="e.g. October 2026 schedule" />
+                    </FormField>
+                    <FormField label="Schedule file">
+                        <input type="file" required accept=".csv,.xlsx,.xls" onChange={(event) => setScheduleFile(event.target.files?.[0] || null)} />
+                    </FormField>
+                </div>
+                <p className="loan-form-note">Required columns: <strong>Membership Number</strong> and <strong>Amount</strong>. Duplicate members, unknown accounts, or invalid amounts will stop the entire upload. Maximum file size: 10 MB.</p>
+                <div className="payment-form-actions"><button className="primary-button" disabled={uploadingSchedule || loading || !bankAccounts.length}>{uploadingSchedule ? "Uploading schedule..." : "Upload scheduled payments"}</button></div>
+            </form>
 
 
             <div className="collection-layout">
