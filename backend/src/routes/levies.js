@@ -1,5 +1,6 @@
 const express = require("express");
 const pool = require("../db");
+const { getCooperativeFeeSettings } = require("../services/feeSettings");
 
 const {
     authenticateToken,
@@ -60,27 +61,9 @@ router.post(
             // 1. Read levy amount from settings
             // -----------------------------------------
 
-            const [settings] =
-                await connection.query(
-                    `
-                    SELECT setting_value
-                    FROM system_settings
-                    WHERE setting_key =
-                        'development_levy_monthly'
-                    LIMIT 1
-                    `
-                );
-
-            if (settings.length === 0) {
-                throw new Error(
-                    "Development levy amount is not configured."
-                );
-            }
-
-            const levyAmount =
-                Number(
-                    settings[0].setting_value
-                );
+            const effectiveDate = `${periodYear}-${String(periodMonth).padStart(2, "0")}-01`;
+            const feeSettings = await getCooperativeFeeSettings(connection, effectiveDate);
+            const levyAmount = feeSettings.development_levy_monthly;
 
             if (
                 !Number.isFinite(levyAmount) ||

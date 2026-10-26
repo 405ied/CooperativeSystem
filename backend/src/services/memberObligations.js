@@ -1,3 +1,5 @@
+const { getCooperativeFeeSettings } = require("./feeSettings");
+
 const ensureMemberObligations = async (connection, { memberId, effectiveDate, userId }) => {
     const [members] = await connection.query(
         `SELECT member_id, membership_no, joined_date,
@@ -7,19 +9,22 @@ const ensureMemberObligations = async (connection, { memberId, effectiveDate, us
     );
     if (!members.length) throw new Error("Member not found while initializing obligations.");
 
-    const [settingRows] = await connection.query(`
-        SELECT setting_key, setting_value
-        FROM system_settings
-        WHERE setting_key IN ('development_levy_monthly', 'registration_fee', 'bylaw_fee', 'passbook_fee')
-    `);
-    const settings = Object.fromEntries(settingRows.map((row) => [row.setting_key, Number(row.setting_value)]));
+    const settings = await getCooperativeFeeSettings(connection, effectiveDate);
     const onboarding = [
-        ["registration_fee", settings.registration_fee || 1000],
-        ["bylaw_fee", settings.bylaw_fee || 500],
-        ["passbook_fee", settings.passbook_fee || 500],
+        ["registration_fee", settings.registration_fee],
+        ["bylaw_fee", settings.bylaw_fee],
+        ["passbook_fee", settings.passbook_fee],
     ];
 
     for (const [chargeType, amountDue] of onboarding) {
+        await connection.query(`
+            UPDATE member_onboarding_charges
+            SET amount_due = ?,
+                status = CASE WHEN amount_paid > 0 THEN 'partially_paid' ELSE 'unpaid' END
+            WHERE member_id = ? AND charge_type = ?
+              AND status IN ('unpaid', 'partially_paid')
+              AND amount_paid < ? AND amount_due <> ?
+        `, [amountDue, memberId, chargeType, amountDue, amountDue]);
         await connection.query(`
             INSERT INTO member_onboarding_charges
                 (member_id, charge_type, amount_due, amount_paid, status)
@@ -42,7 +47,7 @@ const ensureMemberObligations = async (connection, { memberId, effectiveDate, us
     if (!periodRows.length) return { developmentLevyCreated: false };
 
     const period = periodRows[0];
-    const developmentLevy = settings.development_levy_monthly || 300;
+    const developmentLevy = settings.development_levy_monthly;
     const [levyResult] = await connection.query(`
         INSERT IGNORE INTO member_monthly_levies
             (member_id, period_year, period_month, development_levy_due,

@@ -5,3 +5,5 @@
 !backend/sql/025_special_retired_members.sql
 !backend/sql/026_member_onboarding_posting.sql
 !backend/sql/027_member_collection_payment_modes.sql
+!backend/sql/028_onboarding_and_levy_fee_review.sql
+!backend/sql/029_restore_current_fees_and_schedule_2027.sql

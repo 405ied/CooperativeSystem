@@ -1,5 +1,6 @@
 const express = require("express");
 const pool = require("../db");
+const { getCooperativeFeeSettings } = require("../services/feeSettings");
 
 const {
     authenticateToken,
@@ -297,27 +298,8 @@ router.post(
             |--------------------------------------------------------------------------
             */
 
-            const [settingRows] =
-                await connection.query(
-                    `
-                    SELECT
-                        setting_value
-
-                    FROM system_settings
-
-                    WHERE setting_key =
-                          'development_levy_monthly'
-
-                    LIMIT 1
-                    `
-                );
-
-
-            const developmentLevy =
-                Number(
-                    settingRows[0]
-                        ?.setting_value || 300
-                );
+            const feeSettings = await getCooperativeFeeSettings(connection, startDate);
+            const developmentLevy = feeSettings.development_levy_monthly;
 
 
             if (
@@ -793,7 +775,7 @@ router.post(
 
                 feasibilityLevy: {
                     amountPerMember:
-                        50,
+                        feeSettings.feasibility_levy,
 
                     accruedAtPeriodOpening:
                         false,

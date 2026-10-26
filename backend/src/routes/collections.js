@@ -3,6 +3,7 @@ const multer = require("multer");
 const XLSX = require("xlsx");
 const pool = require("../db");
 const { ensureMemberObligations } = require("../services/memberObligations");
+const { getCooperativeFeeSettings } = require("../services/feeSettings");
 
 const {
     authenticateToken,
@@ -278,48 +279,13 @@ const postMemberPayment = async (req, res) => {
             |--------------------------------------------------------------------------
             */
 
-            const [settingRows] =
-                await connection.query(
-                    `
-                    SELECT
-                        setting_key,
-                        setting_value
-                    FROM system_settings
-                    WHERE setting_key IN (
-                        'feasibility_levy',
-                        'development_levy_monthly',
-                        'share_capital_required',
-                        'registration_fee',
-                        'bylaw_fee',
-                        'passbook_fee'
-                    )
-                    `
-                );
-
-            const settings = {};
-
-            for (
-                const row of settingRows
-            ) {
-                settings[
-                    row.setting_key
-                ] =
-                    Number(
-                        row.setting_value
-                    );
-            }
+            const settings = await getCooperativeFeeSettings(connection, paymentDate);
 
             const feasibilityLevy =
-                Number(
-                    settings.feasibility_levy
-                    || 50
-                );
+                settings.feasibility_levy;
 
             const shareCapitalCap =
-                Number(
-                    settings.share_capital_required
-                    || 20000
-                );
+                settings.share_capital_required;
 
             /*
             |--------------------------------------------------------------------------
@@ -866,7 +832,7 @@ const postMemberPayment = async (req, res) => {
             | PRIORITY 1: Fisebililah/Fine
             |--------------------------------------------------------------------------
             |
-            | ₦50 once per cooperative period.
+            | ₦50 through December 2026; ₦15 from January 2027.
             |
             | Cooperative month:
             | 21st of current calendar month
@@ -1115,7 +1081,7 @@ if (
             |
             | Development Levy:
             |
-            | - ₦300 per month
+            | - ₦300 through December 2026; ₦1,000 from January 2027
             | - Unpaid amounts accumulate
             | - Oldest outstanding month is settled first
             | - Partial settlement is allowed
@@ -1306,9 +1272,10 @@ if (
             |
             | One-time charges:
             |
-            | Registration Fee = ₦1,000
-            | Bylaw Fee        = ₦500
-            | Passbook Fee     = ₦500
+            | Current fees through December 2026: Registration ₦1,000,
+            | By-law ₦500, Passbook ₦500.
+            | Reviewed fees from January 2027: Registration ₦3,000,
+            | By-law ₦1,000, Passbook ₦1,000.
             |
             | These are collected only while outstanding.
             |
