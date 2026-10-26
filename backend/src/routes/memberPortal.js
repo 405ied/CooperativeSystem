@@ -1326,7 +1326,7 @@ router.get("/me", authenticateMember, async (req, res) => {
                    internal_business_outstanding, external_business_outstanding,
                    other_member_asset, other_member_liability, effective_date
             FROM member_opening_balances
-            WHERE member_id = ? AND status = 'posted'
+            WHERE member_id = ? AND status IN ('draft', 'posted')
             LIMIT 1
         `, [memberId]);
 
@@ -1383,6 +1383,7 @@ router.get("/me", authenticateMember, async (req, res) => {
                 },
                 openingBalances: {
                     effectiveDate: opening.effective_date || null,
+                    status: opening.status || null,
                     ordinarySavings: Number(opening.ordinary_savings || 0),
                     targetSavings: Number(opening.target_savings || 0),
                     shareCapital: Number(opening.share_capital || 0),

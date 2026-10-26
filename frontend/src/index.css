@@ -1642,6 +1642,7 @@
 .portal-access-ready { color: #237247; font-size: 13px; font-weight: 800; }
 .member-header-link { padding: 10px 14px; border: 1px solid #d7e0db; border-radius: 10px; color: #225e40; font-size: 13px; font-weight: 700; text-decoration: none; }
 .member-form-success { padding: 14px; border: 1px solid #9ac4aa; border-radius: 12px; background: #eff9f3; color: #1b633d; }
+.member-opening-note { padding: 14px; border: 1px solid #e7d49b; border-radius: 12px; background: #fff9e9; color: #705a20; font-size: 13px; line-height: 1.55; }
 .member-loan-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, 0.75fr); gap: 22px; align-items: start; }
 .member-loan-form { display: grid; gap: 17px; }
 .member-loan-form label { display: grid; gap: 7px; color: #35433b; font-size: 13px; font-weight: 700; }

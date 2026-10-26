@@ -107,7 +107,6 @@ router.get(
             const member =
                 memberRows[0];
 
-
             /*
             |--------------------------------------------------------------------------
             | 2. COOPERATIVE PERIOD
@@ -6005,6 +6004,44 @@ router.get(
             const member =
                 memberRows[0];
 
+            const [openingBalanceRows] = await connection.query(`
+                SELECT effective_date, ordinary_savings, target_savings, share_capital,
+                       normal_loan_outstanding, compassion_loan_outstanding,
+                       internal_business_outstanding, external_business_outstanding,
+                       other_member_asset, other_member_liability, status
+                FROM member_opening_balances
+                WHERE member_id = ? AND status IN ('draft', 'posted')
+                LIMIT 1
+            `, [memberId]);
+            const uploadedOpeningBalance = openingBalanceRows[0] || null;
+
+            const [currentAccountRows] = await connection.query(`
+                SELECT mat.category,
+                       COALESCE(SUM(CASE WHEN mle.direction = 'credit' THEN mle.amount ELSE -mle.amount END), 0) AS balance
+                FROM member_accounts ma
+                JOIN member_account_types mat ON mat.account_type_id = ma.account_type_id
+                LEFT JOIN member_ledger_entries mle ON mle.member_account_id = ma.member_account_id
+                LEFT JOIN receipts original_receipt
+                  ON mle.source_type = 'receipt' AND original_receipt.receipt_id = mle.source_id
+                WHERE ma.member_id = ?
+                  AND mat.code IN ('ORD_SAV', 'ORD-SAV', 'TGT_SAV', 'TGT-SAV', 'SHARES', 'SHARE')
+                  AND (mle.source_type IS NULL OR mle.source_type <> 'receipt' OR original_receipt.status IS NULL OR original_receipt.status <> 'reversed')
+                  AND (mle.source_type IS NULL OR mle.source_type <> 'receipt_reversal')
+                  AND (mle.value_date IS NULL OR DATE(mle.value_date) <= CURDATE())
+                GROUP BY mat.category
+            `, [memberId]);
+            const currentBalanceByCategory = Object.fromEntries(currentAccountRows.map((row) => [row.category, Number(row.balance || 0)]));
+            const openingIsDraft = uploadedOpeningBalance?.status === 'draft';
+            const currentBalances = {
+                ordinarySavings: currentBalanceByCategory.savings || 0,
+                targetSavings: currentBalanceByCategory.target_savings || 0,
+                shareCapital: currentBalanceByCategory.share_capital || 0
+            };
+            if (openingIsDraft) {
+                currentBalances.ordinarySavings += Number(uploadedOpeningBalance.ordinary_savings || 0);
+                currentBalances.targetSavings += Number(uploadedOpeningBalance.target_savings || 0);
+                currentBalances.shareCapital += Number(uploadedOpeningBalance.share_capital || 0);
+            }
 
             /*
             |--------------------------------------------------------------------------
@@ -6118,7 +6155,7 @@ router.get(
                  */
 
                 async function getBalance(
-                    accountCode,
+                    accountCodes,
                     beforeDate = null,
                     throughDate = null
                 ) {
@@ -6127,7 +6164,7 @@ router.get(
 
                     const params = [
                         memberId,
-                        accountCode
+                        accountCodes
                     ];
 
 
@@ -6136,7 +6173,7 @@ router.get(
                     ) {
 
                         dateCondition =
-                            "AND DATE(mle.transaction_date) < ?";
+                            "AND DATE(COALESCE(mle.value_date, mle.transaction_date)) < ?";
 
                         params.push(
                             beforeDate
@@ -6147,7 +6184,7 @@ router.get(
                     ) {
 
                         dateCondition =
-                            "AND DATE(mle.transaction_date) <= ?";
+                            "AND DATE(COALESCE(mle.value_date, mle.transaction_date)) <= ?";
 
                         params.push(
                             throughDate
@@ -6194,7 +6231,7 @@ router.get(
 
                             WHERE ma.member_id = ?
 
-                              AND mat.code = ?
+                              AND mat.code IN (?)
 
                               AND (
                                   mle.source_type <>
@@ -6227,7 +6264,7 @@ router.get(
 
                 const openingOrdinarySavings =
                     await getBalance(
-                        "ORD_SAV",
+                        ["ORD_SAV", "ORD-SAV"],
                         period.start_date,
                         null
                     );
@@ -6235,7 +6272,7 @@ router.get(
 
                 const openingTargetSavings =
                     await getBalance(
-                        "TGT_SAV",
+                        ["TGT_SAV", "TGT-SAV"],
                         period.start_date,
                         null
                     );
@@ -6243,7 +6280,7 @@ router.get(
 
                 const openingShares =
                     await getBalance(
-                        "SHARES",
+                        ["SHARES", "SHARE"],
                         period.start_date,
                         null
                     );
@@ -6251,7 +6288,7 @@ router.get(
 
                 const closingOrdinarySavings =
                     await getBalance(
-                        "ORD_SAV",
+                        ["ORD_SAV", "ORD-SAV"],
                         null,
                         period.end_date
                     );
@@ -6259,7 +6296,7 @@ router.get(
 
                 const closingTargetSavings =
                     await getBalance(
-                        "TGT_SAV",
+                        ["TGT_SAV", "TGT-SAV"],
                         null,
                         period.end_date
                     );
@@ -6267,7 +6304,7 @@ router.get(
 
                 const closingShares =
                     await getBalance(
-                        "SHARES",
+                        ["SHARES", "SHARE"],
                         null,
                         period.end_date
                     );
@@ -6787,6 +6824,14 @@ router.get(
                         );
                 }
 
+                const openingBalanceApplies = uploadedOpeningBalance &&
+                    String(uploadedOpeningBalance.effective_date).slice(0, 10) <= period.end_date;
+                const openingNormalLoanOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.normal_loan_outstanding || 0) : 0;
+                const openingCompassionLoanOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.compassion_loan_outstanding || 0) : 0;
+                const openingInternalBusinessOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.internal_business_outstanding || 0) : 0;
+                const openingExternalBusinessOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.external_business_outstanding || 0) : 0;
+                const openingOtherMemberLiability = openingBalanceApplies ? Number(uploadedOpeningBalance.other_member_liability || 0) : 0;
+
 /*
                 |--------------------------------------------------------------------------
                 | CUMULATIVE DEVELOPMENT LEVY ARREARS AS AT PERIOD END
@@ -7045,21 +7090,27 @@ router.get(
 
                         normalLoan:
                             Number(
-                                normalLoanOutstanding
+                                (normalLoanOutstanding + openingNormalLoanOutstanding)
                                     .toFixed(2)
                             ),
 
                         compassionLoan:
                             Number(
-                                compassionLoanOutstanding
+                                (compassionLoanOutstanding + openingCompassionLoanOutstanding)
                                     .toFixed(2)
                             ),
 
                         internalBusiness:
                             Number(
-                                internalBusinessOutstanding
+                                (internalBusinessOutstanding + openingInternalBusinessOutstanding)
                                     .toFixed(2)
                             ),
+
+                        externalBusiness:
+                            Number(openingExternalBusinessOutstanding.toFixed(2)),
+
+                        otherMemberLiability:
+                            Number(openingOtherMemberLiability.toFixed(2)),
 
                         developmentLevy:
                             Number(
@@ -7070,9 +7121,11 @@ router.get(
                         total:
                             Number(
                                 (
-                                    normalLoanOutstanding +
-                                    compassionLoanOutstanding +
-                                    internalBusinessOutstanding +
+                                    normalLoanOutstanding + openingNormalLoanOutstanding +
+                                    compassionLoanOutstanding + openingCompassionLoanOutstanding +
+                                    internalBusinessOutstanding + openingInternalBusinessOutstanding +
+                                    openingExternalBusinessOutstanding +
+                                    openingOtherMemberLiability +
                                     cumulativeDevelopmentLevyOutstanding
                                 ).toFixed(2)
                             )
@@ -7252,6 +7305,22 @@ router.get(
                     openingBalances:
                         firstPeriod
                             .openingBalances,
+
+                    uploadedOpeningBalance: uploadedOpeningBalance ? {
+                        effectiveDate: String(uploadedOpeningBalance.effective_date).slice(0, 10),
+                        status: uploadedOpeningBalance.status,
+                        ordinarySavings: Number(uploadedOpeningBalance.ordinary_savings || 0),
+                        targetSavings: Number(uploadedOpeningBalance.target_savings || 0),
+                        shareCapital: Number(uploadedOpeningBalance.share_capital || 0),
+                        normalLoanOutstanding: Number(uploadedOpeningBalance.normal_loan_outstanding || 0),
+                        compassionLoanOutstanding: Number(uploadedOpeningBalance.compassion_loan_outstanding || 0),
+                        internalBusinessOutstanding: Number(uploadedOpeningBalance.internal_business_outstanding || 0),
+                        externalBusinessOutstanding: Number(uploadedOpeningBalance.external_business_outstanding || 0),
+                        otherMemberAsset: Number(uploadedOpeningBalance.other_member_asset || 0),
+                        otherMemberLiability: Number(uploadedOpeningBalance.other_member_liability || 0)
+                    } : null,
+
+                    currentBalances,
 
 
                     overallActivity:

@@ -65,6 +65,11 @@ function MemberPortalDashboard() {
             if (account.category === "share_capital") result.shares += account.balance;
         }
         const opening = portal?.openingBalances || {};
+        if (opening.status === "draft") {
+            result.savings += Number(opening.ordinarySavings || 0);
+            result.target += Number(opening.targetSavings || 0);
+            result.shares += Number(opening.shareCapital || 0);
+        }
         const loans = Number(portal?.financing?.outstanding || 0)
             + Number(opening.normalLoanOutstanding || 0)
             + Number(opening.compassionLoanOutstanding || 0);
@@ -211,6 +216,9 @@ function MemberPortalDashboard() {
                     <article><span>Other liabilities</span><strong>{money(totals.otherLiabilities)}</strong><small>External business and other opening liabilities</small></article>
                     <article><span>Total liabilities</span><strong>{money(totals.liabilities)}</strong></article>
                 </section>
+                {portal.openingBalances.status === "draft" && <div className="member-opening-note" role="status">
+                    Uploaded opening balances dated {String(portal.openingBalances.effectiveDate).slice(0, 10)} are pending cooperative verification. They are included in this summary as provisional amounts.
+                </div>}
 
                 <section className="member-action-panel">
                     <div><p className="member-eyebrow">Requests</p><h2>Self-service applications</h2></div>

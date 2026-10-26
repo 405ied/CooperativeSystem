@@ -315,6 +315,9 @@ const saveEligibility =
 
     const obligations =
         history.endingObligations;
+    const currentBalances = history.currentBalances || history.closingBalances;
+    const otherOpeningAssets = Number(history.uploadedOpeningBalance?.otherMemberAsset || 0);
+    const totalAssets = currentBalances.ordinarySavings + currentBalances.targetSavings + currentBalances.shareCapital + otherOpeningAssets;
 
 
 
@@ -651,9 +654,7 @@ const saveEligibility =
                     title="Ordinary Savings"
                     value={
                         money(
-                            history
-                                .closingBalances
-                                .ordinarySavings
+                            currentBalances.ordinarySavings
                         )
                     }
                     subtitle="Current balance"
@@ -665,9 +666,7 @@ const saveEligibility =
                     title="Iléya or Ramadan Savings"
                     value={
                         money(
-                            history
-                                .closingBalances
-                                .targetSavings
+                            currentBalances.targetSavings
                         )
                     }
                     subtitle="Current balance"
@@ -679,9 +678,7 @@ const saveEligibility =
                     title="Share Capital"
                     value={
                         money(
-                            history
-                                .closingBalances
-                                .shareCapital
+                            currentBalances.shareCapital
                         )
                     }
                     subtitle="Member equity"
@@ -690,17 +687,28 @@ const saveEligibility =
 
 
                 <StatCard
-                    title="Total Outstanding"
+                    title="Total Liabilities"
                     value={
                         money(
                             obligations.total
                         )
                     }
-                    subtitle="Loan and business obligations"
+                    subtitle="Loans, business, and other liabilities"
                     icon="Σ"
                 />
 
+                <StatCard
+                    title="Total Assets"
+                    value={money(totalAssets)}
+                    subtitle="Savings, shares, and other assets"
+                    icon="A"
+                />
+
             </section>
+
+            {history.uploadedOpeningBalance?.status === "draft" && <div className="form-alert">
+                Opening balances dated {history.uploadedOpeningBalance.effectiveDate} are uploaded but pending verification. They are included provisionally in this dashboard.
+            </div>}
 
 
             <section className="dashboard-two-column">
@@ -747,6 +755,16 @@ const saveEligibility =
                                     obligations.internalBusiness
                                 )
                             }
+                        />
+
+                        <DetailRow
+                            label="External Business"
+                            value={money(obligations.externalBusiness || 0)}
+                        />
+
+                        <DetailRow
+                            label="Other Opening Liability"
+                            value={money(obligations.otherMemberLiability || 0)}
                         />
 
                         <DetailRow
