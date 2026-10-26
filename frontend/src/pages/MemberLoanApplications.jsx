@@ -178,15 +178,17 @@ function MemberLoanApplications() {
                         <label>Purpose
                             <textarea name="purpose" rows="4" maxLength="255" value={form.purpose} onChange={update} required placeholder="Briefly explain why you need this financing" />
                         </label>
-                        <label>First guarantor membership number
-                            <input name="guarantorOne" value={form.guarantorOne} onChange={update} required placeholder="OS/A/13/0045" />
-                        </label>
-                        <label>Second guarantor membership number
-                            <input name="guarantorTwo" value={form.guarantorTwo} onChange={update} required placeholder="OS/A/14/0046" />
-                        </label>
+                        {form.productCode !== "CL-001" && <>
+                            <label>First guarantor membership number
+                                <input name="guarantorOne" value={form.guarantorOne} onChange={update} required placeholder="OS/A/13/0045" />
+                            </label>
+                            <label>Second guarantor membership number
+                                <input name="guarantorTwo" value={form.guarantorTwo} onChange={update} required placeholder="OS/A/14/0046" />
+                            </label>
+                        </>}
                         <label>Your transaction PIN
                             <input name="transactionPin" type="password" inputMode="numeric" pattern="[0-9]{4,6}" maxLength="6" value={form.transactionPin} onChange={(event) => setForm(current => ({...current, transactionPin: event.target.value.replace(/\D/g, '')}))} required />
-                            <span className="member-rule-note">This authorizes the request. Your two guarantors will separately approve it with their own PINs.</span>
+                            <span className="member-rule-note">{form.productCode === "CL-001" ? "This authorizes your request." : "This authorizes the request. Your two guarantors will separately approve it with their own PINs."}</span>
                         </label>
                         {form.productCode === "QH-001" && <label>Combined salary-account statements (minimum 3 months)
                             <input name="statement" type="file" accept="application/pdf,image/jpeg,image/png"

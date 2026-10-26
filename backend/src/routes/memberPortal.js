@@ -690,25 +690,26 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
             removeUploadedFile();
             return res.status(400).json({ success: false, message: "Purpose cannot exceed 255 characters." });
         }
-        if (!guarantorNumbers[0] || !guarantorNumbers[1] || guarantorNumbers[0].toLowerCase() === guarantorNumbers[1].toLowerCase()) {
+        const requiresGuarantors = productCode !== "CL-001";
+        if (requiresGuarantors && (!guarantorNumbers[0] || !guarantorNumbers[1] || guarantorNumbers[0].toLowerCase() === guarantorNumbers[1].toLowerCase())) {
             await connection.rollback(); removeUploadedFile();
             return res.status(400).json({ success: false, message: "Enter two different cooperative membership numbers as guarantors." });
         }
 
         await verifyMemberPin(connection, req.member.portalAccountId, requestBody.transactionPin);
-        const [guarantors] = await connection.query(`SELECT DISTINCT m.member_id, m.membership_no,
+        const [guarantors] = requiresGuarantors ? await connection.query(`SELECT DISTINCT m.member_id, m.membership_no,
             mpa.transaction_pin_hash, mpa.status AS portal_status
             FROM members m
             LEFT JOIN member_membership_aliases mma ON mma.member_id = m.member_id
             JOIN member_portal_accounts mpa ON mpa.member_id = m.member_id
             WHERE (LOWER(m.membership_no) IN (?, ?) OR LOWER(mma.membership_no_alias) IN (?, ?))
-              AND m.status = 'active'`, [...guarantorNumbers.map(v => v.toLowerCase()), ...guarantorNumbers.map(v => v.toLowerCase())]);
+              AND m.status = 'active'`, [...guarantorNumbers.map(v => v.toLowerCase()), ...guarantorNumbers.map(v => v.toLowerCase())]) : [[]];
         const uniqueGuarantors = [...new Map(guarantors.map(item => [Number(item.member_id), item])).values()];
-        if (uniqueGuarantors.length !== 2 || uniqueGuarantors.some(item => Number(item.member_id) === Number(memberId))) {
+        if (requiresGuarantors && (uniqueGuarantors.length !== 2 || uniqueGuarantors.some(item => Number(item.member_id) === Number(memberId)))) {
             await connection.rollback(); removeUploadedFile();
             return res.status(400).json({ success: false, message: "Both guarantors must be two other active cooperative members with portal access." });
         }
-        if (uniqueGuarantors.some(item => item.portal_status !== 'active' || !item.transaction_pin_hash)) {
+        if (requiresGuarantors && uniqueGuarantors.some(item => item.portal_status !== 'active' || !item.transaction_pin_hash)) {
             await connection.rollback(); removeUploadedFile();
             return res.status(409).json({ success: false, message: "Each guarantor must activate the member portal and set a transaction PIN before being selected." });
         }
@@ -765,15 +766,15 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
 
         const prefix = product.product_code === "CL-001" ? "COMP" : "LOAN";
         const applicationNo = `${prefix}-${Date.now()}-${memberId}`;
-        const initialStatus = "awaiting_guarantors";
+        const initialStatus = requiresGuarantors ? "awaiting_guarantors" : "submitted";
         const [result] = await connection.query(`
             INSERT INTO financing_applications
                 (member_id, product_id, application_no, requested_amount,
                  requested_tenure_months, purpose, application_date, status, requires_guarantors)
-            VALUES (?, ?, ?, ?, ?, ?, CURDATE(), ?, 1)
-        `, [memberId, product.product_id, applicationNo, requestedAmount, requestedTenure, purpose, initialStatus]);
+            VALUES (?, ?, ?, ?, ?, ?, CURDATE(), ?, ?)
+        `, [memberId, product.product_id, applicationNo, requestedAmount, requestedTenure, purpose, initialStatus, requiresGuarantors ? 1 : 0]);
         const declaration = "I voluntarily guarantee this loan and accept liability under the cooperative rules if the applicant defaults.";
-        for (let index = 0; index < uniqueGuarantors.length; index += 1) {
+        for (let index = 0; requiresGuarantors && index < uniqueGuarantors.length; index += 1) {
             await connection.query(`INSERT INTO loan_application_guarantors
                 (application_id, guarantor_member_id, guarantor_position, liability_declaration)
                 VALUES (?, ?, ?, ?)`, [result.insertId, uniqueGuarantors[index].member_id, index + 1, declaration]);
@@ -791,7 +792,9 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
         committed = true;
         return res.status(201).json({
             success: true,
-            message: "Application saved and sent to both guarantors. It will reach cooperative officials after both guarantors accept.",
+            message: requiresGuarantors
+                ? "Application saved and sent to both guarantors. It will reach cooperative officials after both guarantors accept."
+                : "Compassion Loan application submitted successfully. No guarantors are required.",
             application: {
                 applicationId: result.insertId,
                 applicationNo,

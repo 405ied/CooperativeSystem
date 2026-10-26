@@ -242,24 +242,19 @@ const postMemberPayment = async (req, res) => {
             const paymentMethod =
                 methodRows[0];
 
+            if (!['BANK', 'BANK_SCHEDULE'].includes(paymentMethod.code)) {
+                await connection.rollback();
+                return res.status(400).json({
+                    success: false,
+                    message: "Member collections accept Bank Transfer or Scheduled Bank Deduction only."
+                });
+            }
+
                             /*
             |--------------------------------------------------------------------------
             | PAYMENT REFERENCE CONTROL
             |--------------------------------------------------------------------------
             */
-
-            if (
-                paymentMethod.code === "CHEQUE" &&
-                !externalReference
-            ) {
-                await connection.rollback();
-
-                return res.status(400).json({
-                    success: false,
-                    message:
-                        "Cheque number/reference is required for cheque transactions."
-                });
-            }
 
             if (
                 paymentMethod.code === "BANK" &&
@@ -328,10 +323,8 @@ const postMemberPayment = async (req, res) => {
             | 4. DETERMINE CASH / BANK GL ACCOUNT
             |--------------------------------------------------------------------------
             |
-            | CASH is exceptional and posts to Cash on Hand (1010).
-            |
-            | BANK, POS, CHECKOFF and CHEQUE must be tied to an actual
-            | cooperative bank account.
+            | Bank transfers and scheduled deductions are tied to an
+            | actual cooperative bank account.
             |
             */
 
@@ -4871,6 +4864,8 @@ router.get(
 
         try {
 
+            const memberCollections = req.query.memberCollections === "1";
+
             const [paymentMethods] =
                 await connection.query(
                     `
@@ -4882,10 +4877,13 @@ router.get(
                     FROM payment_methods
 
                     WHERE is_active = TRUE
+                      AND ((? = 1 AND code IN ('BANK', 'BANK_SCHEDULE'))
+                        OR (? = 0 AND code <> 'BANK_SCHEDULE'))
 
                     ORDER BY
                         payment_method_id
-                    `
+                    `,
+                    [memberCollections ? 1 : 0, memberCollections ? 1 : 0]
                 );
 
 

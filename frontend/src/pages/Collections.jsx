@@ -108,7 +108,7 @@ function Collections() {
                         ),
 
                         api.get(
-                            "/collections/payment-options"
+                            "/collections/payment-options?memberCollections=1"
                         ),
                         api.get("/collections/pending-deposits"),
                         api.get("/collections/receipts"),
@@ -246,6 +246,7 @@ function Collections() {
     const requiresBank =
         [
             "BANK",
+            "BANK_SCHEDULE",
             "CHEQUE",
             "POS",
         ].includes(
@@ -832,7 +833,7 @@ function Collections() {
                         >
                             <input
                                 type="text"
-                                placeholder="NIP / cheque / transfer reference"
+                                placeholder={selectedMethod?.code === "BANK_SCHEDULE" ? "Bank schedule reference (optional)" : "Bank transfer reference"}
                                 value={
                                     form.externalReference
                                 }
