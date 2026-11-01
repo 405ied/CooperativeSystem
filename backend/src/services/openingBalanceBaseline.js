@@ -6,8 +6,9 @@ const isBeforeOrInOpeningBalanceMonth = async (connection, memberId, year, month
           AND status IN ('draft', 'posted')
           AND effective_date <= LAST_DAY(STR_TO_DATE(CONCAT(?, '-', LPAD(?, 2, '0'), '-01'), '%Y-%m-%d'))
           AND (
-              ? < YEAR(effective_date)
-              OR (? = YEAR(effective_date) AND ? <= MONTH(effective_date))
+              ? < YEAR(CASE WHEN DAY(effective_date) = 1 THEN DATE_SUB(effective_date, INTERVAL 1 DAY) ELSE effective_date END)
+              OR (? = YEAR(CASE WHEN DAY(effective_date) = 1 THEN DATE_SUB(effective_date, INTERVAL 1 DAY) ELSE effective_date END)
+                  AND ? <= MONTH(CASE WHEN DAY(effective_date) = 1 THEN DATE_SUB(effective_date, INTERVAL 1 DAY) ELSE effective_date END))
           )
         LIMIT 1
     `, [memberId, Number(year), Number(month), Number(year), Number(year), Number(month)]);

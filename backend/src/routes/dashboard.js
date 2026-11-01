@@ -462,9 +462,9 @@ router.get(
                      AND mob.status IN ('draft', 'posted')
                      AND mob.effective_date <= CURRENT_DATE
                     WHERE mob.member_id IS NULL
-                       OR mml.period_year > YEAR(mob.effective_date)
-                       OR (mml.period_year = YEAR(mob.effective_date)
-                           AND mml.period_month > MONTH(mob.effective_date))
+                       OR mml.period_year > YEAR(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END)
+                       OR (mml.period_year = YEAR(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END)
+                           AND mml.period_month > MONTH(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END))
                     `
                 );
 
