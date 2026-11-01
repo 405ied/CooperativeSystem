@@ -26,6 +26,9 @@ function Members() {
     const [search, setSearch] =
         useState("");
 
+    const [searchInput, setSearchInput] =
+        useState("");
+
     const [loading, setLoading] =
         useState(true);
 
@@ -164,10 +167,13 @@ function Members() {
                                 member.membershipNo,
 
                                 member.first_name,
+                                member.middle_name,
                                 member.last_name,
 
                                 member.firstName,
+                                member.middleName,
                                 member.lastName,
+                                member.memberName,
 
                                 member.rank_code,
                                 member.rank_name,
@@ -296,21 +302,19 @@ function Members() {
 
                 <div className="members-toolbar">
 
-                    <div className="search-box">
-
-                        <input
-                            type="search"
-                            placeholder="Search by membership number, name or rank..."
-                            value={search}
-                            onChange={
-                                (event) =>
-                                    setSearch(
-                                        event.target.value
-                                    )
-                            }
-                        />
-
-                    </div>
+                    <form className="members-search-form" onSubmit={(event) => { event.preventDefault(); setSearch(searchInput); }}>
+                        <div className="search-box">
+                            <input
+                                type="search"
+                                aria-label="Search members by name or membership number"
+                                placeholder="Enter member name or membership number..."
+                                value={searchInput}
+                                onChange={(event) => setSearchInput(event.target.value)}
+                            />
+                        </div>
+                        <button type="submit" className="primary-button">Search</button>
+                        {(search || searchInput) && <button type="button" className="table-action-button" onClick={() => { setSearchInput(""); setSearch(""); }}>Clear</button>}
+                    </form>
 
 
                     <button
@@ -388,6 +392,10 @@ function Members() {
                         </button>
                     </div>
                 )}
+
+                {!loading && !error && <p className="member-search-count" aria-live="polite">
+                    {search ? `${filteredMembers.length} member${filteredMembers.length === 1 ? "" : "s"} found for “${search}”` : `${members.length} member${members.length === 1 ? "" : "s"} in the register`}
+                </p>}
 
 
                 {

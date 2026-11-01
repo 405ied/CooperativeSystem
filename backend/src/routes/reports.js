@@ -7230,7 +7230,7 @@ router.get(
                 FROM member_monthly_levies mml
                 JOIN cooperative_periods cp
                   ON cp.period_year = mml.period_year AND cp.period_month = mml.period_month
-                WHERE mml.member_id = ? AND cp.end_date <= CURRENT_DATE
+                WHERE mml.member_id = ? AND cp.start_date <= CURRENT_DATE
                   AND NOT EXISTS (
                       SELECT 1
                       FROM member_opening_balances mob
