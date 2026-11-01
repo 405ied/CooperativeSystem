@@ -1,6 +1,7 @@
 const express = require("express");
 const pool = require("../db");
 const { getCooperativeFeeSettings } = require("../services/feeSettings");
+const { isBeforeOrInOpeningBalanceMonth } = require("../services/openingBalanceBaseline");
 
 const {
     authenticateToken,
@@ -91,12 +92,18 @@ router.post(
 
             let createdCount = 0;
             let skippedCount = 0;
+            let excludedByOpeningBaseline = 0;
 
             // -----------------------------------------
             // 3. Generate monthly levy
             // -----------------------------------------
 
             for (const member of members) {
+
+                if (await isBeforeOrInOpeningBalanceMonth(connection, member.member_id, periodYear, periodMonth)) {
+                    excludedByOpeningBaseline++;
+                    continue;
+                }
 
                 const [result] =
                     await connection.query(
@@ -334,7 +341,8 @@ if (createdCount > 0) {
                 created:
                     createdCount,
                 alreadyExisting:
-                    skippedCount
+                    skippedCount,
+                excludedByOpeningBaseline
             });
 
         } catch (error) {
@@ -455,6 +463,15 @@ router.get(
                         ) AS total_outstanding
                     FROM member_monthly_levies
                     WHERE member_id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM member_opening_balances mob
+                          WHERE mob.member_id = member_monthly_levies.member_id
+                            AND mob.status IN ('draft', 'posted')
+                            AND mob.effective_date <= CURRENT_DATE
+                            AND (member_monthly_levies.period_year < YEAR(mob.effective_date)
+                                 OR (member_monthly_levies.period_year = YEAR(mob.effective_date)
+                                     AND member_monthly_levies.period_month <= MONTH(mob.effective_date)))
+                      )
                     `,
                     [memberId]
                 );

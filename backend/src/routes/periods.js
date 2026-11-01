@@ -1,6 +1,7 @@
 const express = require("express");
 const pool = require("../db");
 const { getCooperativeFeeSettings } = require("../services/feeSettings");
+const { isBeforeOrInOpeningBalanceMonth } = require("../services/openingBalanceBaseline");
 
 const {
     authenticateToken,
@@ -491,6 +492,7 @@ router.post(
             let createdLevies = 0;
 
             let existingLevies = 0;
+            let excludedByOpeningBaseline = 0;
 
 
             /*
@@ -511,6 +513,11 @@ router.post(
                 const member of
                 members
             ) {
+
+                if (await isBeforeOrInOpeningBalanceMonth(connection, member.member_id, periodYear, periodMonth)) {
+                    excludedByOpeningBaseline += 1;
+                    continue;
+                }
 
                 const [levyRows] =
                     await connection.query(
@@ -767,6 +774,8 @@ router.post(
 
                     alreadyExisting:
                         existingLevies,
+
+                    excludedByOpeningBaseline,
 
                     totalAccrued,
 
@@ -1481,12 +1490,22 @@ router.get(
                             0
                         ) AS outstanding
 
-                    FROM member_monthly_levies
+                    FROM member_monthly_levies mml
+                    JOIN cooperative_periods cp
+                      ON cp.period_year = mml.period_year
+                     AND cp.period_month = mml.period_month
+                    LEFT JOIN member_opening_balances mob
+                      ON mob.member_id = mml.member_id
+                     AND mob.status IN ('draft', 'posted')
+                     AND mob.effective_date <= ?
 
-                    WHERE period_year = ?
-                      AND period_month = ?
+                    WHERE mml.period_year = ?
+                      AND mml.period_month = ?
+                      AND (mob.member_id IS NULL OR mml.period_year > YEAR(mob.effective_date)
+                           OR (mml.period_year = YEAR(mob.effective_date) AND mml.period_month > MONTH(mob.effective_date)))
                     `,
                     [
+                        period.end_date,
                         period.period_year,
                         period.period_month
                     ]

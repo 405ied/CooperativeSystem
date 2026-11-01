@@ -1,4 +1,5 @@
 const { getCooperativeFeeSettings } = require("./feeSettings");
+const { isBeforeOrInOpeningBalanceMonth } = require("./openingBalanceBaseline");
 
 const ensureMemberObligations = async (connection, { memberId, effectiveDate, userId }) => {
     const [members] = await connection.query(
@@ -47,6 +48,9 @@ const ensureMemberObligations = async (connection, { memberId, effectiveDate, us
     if (!periodRows.length) return { developmentLevyCreated: false };
 
     const period = periodRows[0];
+    if (await isBeforeOrInOpeningBalanceMonth(connection, memberId, period.period_year, period.period_month)) {
+        return { developmentLevyCreated: false };
+    }
     const developmentLevy = settings.development_levy_monthly;
     const [levyResult] = await connection.query(`
         INSERT IGNORE INTO member_monthly_levies

@@ -1052,9 +1052,20 @@ router.get(
                     WHERE mml.member_id = ?
 
                     AND cp.end_date <= ?
+
+                    AND NOT EXISTS (
+                        SELECT 1 FROM member_opening_balances mob
+                        WHERE mob.member_id = mml.member_id
+                          AND mob.status IN ('draft', 'posted')
+                          AND mob.effective_date <= ?
+                          AND (mml.period_year < YEAR(mob.effective_date)
+                               OR (mml.period_year = YEAR(mob.effective_date)
+                                   AND mml.period_month <= MONTH(mob.effective_date)))
+                    )
                     `,
                     [
                         memberId,
+                        period.end_date,
                         period.end_date
                     ]
                 );
@@ -1529,24 +1540,34 @@ router.get(
                                     0
                                 ) AS prior_arrears
 
-                            FROM member_monthly_levies
+                            FROM member_monthly_levies mml
 
-                            WHERE member_id = ?
+                            WHERE mml.member_id = ?
 
                             AND (
-                                period_year < ?
+                                mml.period_year < ?
 
                                 OR (
-                                    period_year = ?
-                                    AND period_month < ?
+                                    mml.period_year = ?
+                                    AND mml.period_month < ?
                                 )
+                            )
+                            AND NOT EXISTS (
+                                SELECT 1 FROM member_opening_balances mob
+                                WHERE mob.member_id = mml.member_id
+                                  AND mob.status IN ('draft', 'posted')
+                                  AND mob.effective_date <= ?
+                                  AND (mml.period_year < YEAR(mob.effective_date)
+                                       OR (mml.period_year = YEAR(mob.effective_date)
+                                           AND mml.period_month <= MONTH(mob.effective_date)))
                             )
                             `,
                             [
                                 member.member_id,
                                 period.period_year,
                                 period.period_year,
-                                period.period_month
+                                period.period_month,
+                                period.end_date
                             ]
                         );
                 const priorDevelopmentArrears =
@@ -3056,24 +3077,34 @@ router.get(
                             0
                         ) AS arrears
 
-                    FROM member_monthly_levies
+                    FROM member_monthly_levies mml
 
-                    WHERE member_id = ?
+                    WHERE mml.member_id = ?
 
                       AND (
-                          period_year < ?
+                          mml.period_year < ?
 
                           OR (
-                              period_year = ?
-                              AND period_month < ?
+                              mml.period_year = ?
+                              AND mml.period_month < ?
                           )
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM member_opening_balances mob
+                          WHERE mob.member_id = mml.member_id
+                            AND mob.status IN ('draft', 'posted')
+                            AND mob.effective_date <= ?
+                            AND (mml.period_year < YEAR(mob.effective_date)
+                                 OR (mml.period_year = YEAR(mob.effective_date)
+                                     AND mml.period_month <= MONTH(mob.effective_date)))
                       )
                     `,
                     [
                         memberId,
                         period.period_year,
                         period.period_year,
-                        period.period_month
+                        period.period_month,
+                        period.end_date
                     ]
                 );
 
@@ -6862,9 +6893,21 @@ router.get(
                         WHERE mml.member_id = ?
 
                         AND cp.end_date <= ?
+
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM member_opening_balances mob
+                            WHERE mob.member_id = mml.member_id
+                              AND mob.status IN ('draft', 'posted')
+                              AND mob.effective_date <= ?
+                              AND (mml.period_year < YEAR(mob.effective_date)
+                                   OR (mml.period_year = YEAR(mob.effective_date)
+                                       AND mml.period_month <= MONTH(mob.effective_date)))
+                        )
                         `,
                         [
                             memberId,
+                            period.end_date,
                             period.end_date
                         ]
                     );
@@ -7188,6 +7231,16 @@ router.get(
                 JOIN cooperative_periods cp
                   ON cp.period_year = mml.period_year AND cp.period_month = mml.period_month
                 WHERE mml.member_id = ? AND cp.end_date <= CURRENT_DATE
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM member_opening_balances mob
+                      WHERE mob.member_id = mml.member_id
+                        AND mob.status IN ('draft', 'posted')
+                        AND mob.effective_date <= CURRENT_DATE
+                        AND (mml.period_year < YEAR(mob.effective_date)
+                             OR (mml.period_year = YEAR(mob.effective_date)
+                                 AND mml.period_month <= MONTH(mob.effective_date)))
+                  )
             `, [memberId]);
 
             const endingObligations = {

@@ -1119,6 +1119,17 @@ if (
 
                     WHERE mml.member_id = ?
 
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM member_opening_balances mob
+                        WHERE mob.member_id = mml.member_id
+                          AND mob.status IN ('draft', 'posted')
+                          AND mob.effective_date <= ?
+                          AND (mml.period_year < YEAR(mob.effective_date)
+                               OR (mml.period_year = YEAR(mob.effective_date)
+                                   AND mml.period_month <= MONTH(mob.effective_date)))
+                    )
+
                     AND mml.development_levy_paid <
                         mml.development_levy_due
 
@@ -1132,6 +1143,7 @@ if (
                     `,
                     [
                         memberId,
+                        paymentDate,
                         paymentDate
                     ]
                 );

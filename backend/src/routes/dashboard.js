@@ -456,7 +456,15 @@ router.get(
                             0
                         ) AS outstanding
 
-                    FROM member_monthly_levies
+                    FROM member_monthly_levies mml
+                    LEFT JOIN member_opening_balances mob
+                      ON mob.member_id = mml.member_id
+                     AND mob.status IN ('draft', 'posted')
+                     AND mob.effective_date <= CURRENT_DATE
+                    WHERE mob.member_id IS NULL
+                       OR mml.period_year > YEAR(mob.effective_date)
+                       OR (mml.period_year = YEAR(mob.effective_date)
+                           AND mml.period_month > MONTH(mob.effective_date))
                     `
                 );
 
