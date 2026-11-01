@@ -7193,7 +7193,7 @@ router.get(
             const endingObligations = {
                 normalLoan: Number((currentLoans.normal + Number(currentOpening.normal_loan_outstanding || 0)).toFixed(2)),
                 compassionLoan: Number((currentLoans.compassion + Number(currentOpening.compassion_loan_outstanding || 0)).toFixed(2)),
-                internalBusiness: Number(((currentBusinessRows[0]?.outstanding || 0) + Number(currentOpening.internal_business_outstanding || 0)).toFixed(2)),
+                internalBusiness: Number((Number(currentBusinessRows[0]?.outstanding || 0) + Number(currentOpening.internal_business_outstanding || 0)).toFixed(2)),
                 externalBusiness: Number(Number(currentOpening.external_business_outstanding || 0).toFixed(2)),
                 otherMemberLiability: Number(Number(currentOpening.other_member_liability || 0).toFixed(2)),
                 developmentLevy: Number(Number(currentLevyRows[0]?.outstanding || 0).toFixed(2))
