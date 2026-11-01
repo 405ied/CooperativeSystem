@@ -234,7 +234,9 @@ function Collections() {
             body.append("bankAccountId", scheduleForm.bankAccountId);
             body.append("paymentDate", scheduleForm.paymentDate);
             body.append("scheduleReference", scheduleForm.scheduleReference.trim());
-            const { data } = await api.post("/collections/scheduled-payments/upload", body);
+            const { data } = await api.post("/collections/scheduled-payments/upload", body, {
+                headers: { "Content-Type": "multipart/form-data" },
+            });
             setSuccess(`${data.message} Reference: ${data.scheduleReference}. Total: ${money(data.totalAmount)}.`);
             setScheduleFile(null);
             uploadForm.reset();
