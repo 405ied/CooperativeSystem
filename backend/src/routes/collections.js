@@ -245,6 +245,7 @@ const postMemberPayment = async (req, res) => {
 
             const paymentMethod =
                 methodRows[0];
+            const scheduledAllocation = paymentMethod.code === "BANK_SCHEDULE";
 
             if (!['BANK', 'BANK_SCHEDULE'].includes(paymentMethod.code)) {
                 await connection.rollback();
@@ -1119,6 +1120,11 @@ if (
 
                     WHERE mml.member_id = ?
 
+                    AND (
+                        ? = 0
+                        OR (mml.period_year = ? AND mml.period_month = ?)
+                    )
+
                     AND NOT EXISTS (
                         SELECT 1
                         FROM member_opening_balances mob
@@ -1143,6 +1149,9 @@ if (
                     `,
                     [
                         memberId,
+                        scheduledAllocation ? 1 : 0,
+                        cooperativePeriod.period_year,
+                        cooperativePeriod.period_month,
                         paymentDate,
                         paymentDate
                     ]
@@ -1400,7 +1409,7 @@ if (
 
             for (
                 const charge of
-                onboardingCharges
+                (scheduledAllocation ? [] : onboardingCharges)
             ) {
 
                 if (
@@ -1552,7 +1561,7 @@ if (
             */
 
             if (
-                remainingKobo > 0 &&
+                !scheduledAllocation && remainingKobo > 0 &&
                 shareCapitalCap > 0
             ) {
 
@@ -1653,7 +1662,7 @@ if (
             let businessPriorityReserveKobo = 0;
 
             if (
-                remainingKobo > 0 &&
+                !scheduledAllocation && remainingKobo > 0 &&
                 gl["1110"]
             ) {
                 try {
@@ -1843,7 +1852,7 @@ if (
 
             for (
                 const installment of
-                loanInstallments
+                (scheduledAllocation ? [] : loanInstallments)
             ) {
 
                 if (
@@ -2110,7 +2119,7 @@ if (
             */
 
             if (
-                remainingKobo > 0 &&
+                !scheduledAllocation && remainingKobo > 0 &&
                 gl["1110"]
             ) {
 
@@ -3423,12 +3432,18 @@ router.post("/scheduled-payments/upload", authenticateToken,
                 row.member = membersByNo.get(row.membershipNo);
                 if (row.membershipNo && (!row.member || row.member.status !== "active")) issues.push(`Row ${row.rowNumber}: ${row.membershipNo} is not an active member.`);
                 if (row.member) {
-                    const [existing] = await pool.query(`
-                        SELECT pending_deposit_id FROM pending_member_deposits
+                const [existing] = await pool.query(`
+                        SELECT pending_deposit_id, status FROM pending_member_deposits
                         WHERE member_id = ? AND payment_date = ? AND external_reference = ? AND status <> 'cancelled'
                         LIMIT 1
                     `, [row.member.member_id, paymentDate, row.externalReference]);
-                    if (existing.length) issues.push(`Row ${row.rowNumber}: ${row.membershipNo} is already recorded for this schedule and payment date.`);
+                    if (existing.length) {
+                        if (existing[0].status === 'awaiting_member') {
+                            row.pendingDepositId = existing[0].pending_deposit_id;
+                        } else {
+                            issues.push(`Row ${row.rowNumber}: ${row.membershipNo} has already authorized or posted this schedule payment.`);
+                        }
+                    }
                 }
             }
             if (issues.length) return res.status(400).json({ success: false, message: issues.slice(0, 10).join(" "), issues, rowCount: rows.length });
@@ -3459,15 +3474,27 @@ router.post("/scheduled-payments/upload", authenticateToken,
                 await connection.beginTransaction();
                 for (const row of rows) {
                     const preview = row.preview;
-                    await connection.query(`
-                        INSERT INTO pending_member_deposits
-                            (member_id, payment_method_id, bank_account_id, payment_date, amount,
-                             protected_amount, distributable_amount, compulsory_allocations,
-                             external_reference, allocation_due_at, confirmed_by)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 72 HOUR), ?)
-                    `, [row.member.member_id, methodRows[0].payment_method_id, bankAccountId, paymentDate, row.amount,
-                        preview.protectedAmount, preview.distributableAmount, JSON.stringify(preview.allocations),
-                        row.externalReference, req.user.userId]);
+                    if (row.pendingDepositId) {
+                        await connection.query(`
+                            UPDATE pending_member_deposits
+                            SET bank_account_id = ?, amount = ?, protected_amount = ?,
+                                distributable_amount = ?, compulsory_allocations = ?,
+                                allocation_due_at = DATE_ADD(NOW(), INTERVAL 72 HOUR),
+                                confirmed_by = ?
+                            WHERE pending_deposit_id = ? AND status = 'awaiting_member'
+                        `, [bankAccountId, row.amount, preview.protectedAmount, preview.distributableAmount,
+                            JSON.stringify(preview.allocations), req.user.userId, row.pendingDepositId]);
+                    } else {
+                        await connection.query(`
+                            INSERT INTO pending_member_deposits
+                                (member_id, payment_method_id, bank_account_id, payment_date, amount,
+                                 protected_amount, distributable_amount, compulsory_allocations,
+                                 external_reference, allocation_due_at, confirmed_by)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 72 HOUR), ?)
+                        `, [row.member.member_id, methodRows[0].payment_method_id, bankAccountId, paymentDate, row.amount,
+                            preview.protectedAmount, preview.distributableAmount, JSON.stringify(preview.allocations),
+                            row.externalReference, req.user.userId]);
+                    }
                 }
                 await connection.commit();
             } catch (error) {
@@ -3478,7 +3505,7 @@ router.post("/scheduled-payments/upload", authenticateToken,
             }
             return res.status(201).json({
                 success: true,
-                message: `${rows.length} scheduled payment(s) uploaded. Members can now authorize their allocations.`,
+                message: `${rows.length} scheduled payment(s) uploaded or refreshed. Members can now authorize their allocations.`,
                 scheduleReference,
                 paymentDate,
                 count: rows.length,

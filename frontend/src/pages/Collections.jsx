@@ -658,7 +658,7 @@ function Collections() {
                     <div>
                         <span className="section-eyebrow">Bank schedule</span>
                         <h3>Upload scheduled member deductions</h3>
-                        <p>Upload a CSV or Excel file with one row per member. Each deduction will be checked and added to deposits awaiting member allocation.</p>
+                        <p>Upload a CSV or Excel file with one row per member. Only this period’s development and feasibility levies are reserved automatically; members allocate the remaining amount. Uploading the same date and reference again refreshes entries that are still awaiting member authorization.</p>
                     </div>
                     <a className="secondary-button" href="/scheduled-payment-template.csv" download>Download template</a>
                 </div>
