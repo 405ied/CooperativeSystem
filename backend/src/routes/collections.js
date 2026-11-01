@@ -245,7 +245,7 @@ const postMemberPayment = async (req, res) => {
 
             const paymentMethod =
                 methodRows[0];
-            const scheduledAllocation = paymentMethod.code === "BANK_SCHEDULE";
+            const scheduledAllocation = paymentMethod.code === "BANK_SCHEDULE" || req.body.scheduledAllocationOverride === true;
 
             if (!['BANK', 'BANK_SCHEDULE'].includes(paymentMethod.code)) {
                 await connection.rollback();
@@ -3603,6 +3603,67 @@ router.post("/scheduled-payments/recalculate", authenticateToken,
         }
     });
 
+router.post("/pending-deposits/:pendingDepositId/recalculate", authenticateToken,
+    requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
+        try {
+            const pendingDepositId = Number(req.params.pendingDepositId);
+            const [rows] = await pool.query(`
+                SELECT pd.*, pm.code AS payment_method_code,
+                       DATE_FORMAT(pd.payment_date, '%Y-%m-%d') AS normalized_payment_date
+                FROM pending_member_deposits pd
+                JOIN payment_methods pm ON pm.payment_method_id = pd.payment_method_id
+                WHERE pd.pending_deposit_id = ?
+                LIMIT 1
+            `, [pendingDepositId]);
+            const deposit = rows[0];
+            if (!deposit) return res.status(404).json({ success: false, message: "Scheduled deposit not found." });
+            if (deposit.payment_method_code !== "BANK_SCHEDULE") return res.status(400).json({ success: false, message: "Only scheduled bank deductions can be recalculated this way." });
+            if (!['awaiting_member', 'ready_to_post'].includes(deposit.status)) return res.status(409).json({ success: false, message: "Only unposted scheduled deposits can be recalculated." });
+
+            let previewStatus = 200;
+            let previewBody;
+            const previewResponse = {
+                status(code) { previewStatus = code; return this; },
+                json(body) { previewBody = body; return this; }
+            };
+            await postMemberPayment({ ...req, body: {
+                memberId: deposit.member_id,
+                paymentMethodId: deposit.payment_method_id,
+                bankAccountId: deposit.bank_account_id,
+                paymentDate: deposit.normalized_payment_date,
+                totalAmount: Number(deposit.amount),
+                externalReference: deposit.external_reference,
+                instructions: {},
+                disableStandingInstruction: true,
+                scheduledAllocationOverride: true,
+                previewOnly: true
+            } }, previewResponse);
+            if (previewStatus >= 400 || !previewBody?.success) {
+                return res.status(previewStatus).json(previewBody || { success: false, message: "Unable to calculate the scheduled deduction." });
+            }
+
+            const preview = previewBody.preview;
+            await pool.query(`
+                UPDATE pending_member_deposits
+                SET protected_amount = ?, distributable_amount = ?, compulsory_allocations = ?,
+                    loan_payment = 0.00, business_payment = 0.00,
+                    target_savings = 0.00, ordinary_savings = 0.00,
+                    status = 'awaiting_member', member_authorized_at = NULL
+                WHERE pending_deposit_id = ? AND status IN ('awaiting_member', 'ready_to_post')
+            `, [preview.protectedAmount, preview.distributableAmount,
+                JSON.stringify(preview.allocations), pendingDepositId]);
+            return res.json({
+                success: true,
+                message: `${deposit.membership_no || `Member #${deposit.member_id}`} scheduled deduction recalculated. Please have the member review and authorize the updated allocation.`,
+                protectedAmount: preview.protectedAmount,
+                distributableAmount: preview.distributableAmount
+            });
+        } catch (error) {
+            console.error("Scheduled deposit recalculation error:", error);
+            return res.status(500).json({ success: false, message: error.message || "Unable to recalculate this scheduled deposit." });
+        }
+    });
+
 router.post("/scheduled-payments/restore-october-levies", authenticateToken,
     requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
         const connection = await pool.getConnection();
@@ -5106,7 +5167,8 @@ router.get("/pending-deposits", authenticateToken,
     requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
     try {
         const [rows] = await pool.query(`SELECT pd.*, m.membership_no,
-            CONCAT(m.first_name, ' ', m.last_name) AS member_name, pm.name AS payment_method
+            CONCAT(m.first_name, ' ', m.last_name) AS member_name, pm.name AS payment_method,
+            pm.code AS payment_method_code
             FROM pending_member_deposits pd JOIN members m ON m.member_id = pd.member_id
             JOIN payment_methods pm ON pm.payment_method_id = pd.payment_method_id
             WHERE pd.status IN ('awaiting_member', 'ready_to_post', 'processing')
@@ -5114,7 +5176,7 @@ router.get("/pending-deposits", authenticateToken,
         return res.json({ success: true, deposits: rows.map(row => ({
             pendingDepositId: row.pending_deposit_id, memberId: row.member_id,
             membershipNo: row.membership_no, memberName: row.member_name,
-            paymentMethodId: row.payment_method_id, paymentMethod: row.payment_method,
+            paymentMethodId: row.payment_method_id, paymentMethod: row.payment_method, paymentMethodCode: row.payment_method_code,
             bankAccountId: row.bank_account_id, paymentDate: row.payment_date,
             amount: Number(row.amount), protectedAmount: Number(row.protected_amount),
             distributableAmount: Number(row.distributable_amount), compulsoryAllocations: row.compulsory_allocations,

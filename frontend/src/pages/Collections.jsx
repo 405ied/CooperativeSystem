@@ -40,6 +40,7 @@ function Collections() {
 
     const [pendingDeposits, setPendingDeposits] = useState([]);
     const [finalizingId, setFinalizingId] = useState(null);
+    const [recalculatingDepositId, setRecalculatingDepositId] = useState(null);
     const [receipts, setReceipts] = useState([]);
     const [receiptSearch, setReceiptSearch] = useState("");
     const [reversingReceipt, setReversingReceipt] = useState(null);
@@ -559,6 +560,21 @@ function Collections() {
         } finally { setFinalizingId(null); }
     };
 
+    const recalculateDeposit = async (pendingDepositId) => {
+        setRecalculatingDepositId(pendingDepositId);
+        setError("");
+        setSuccess("");
+        try {
+            const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/recalculate`);
+            await loadPage();
+            setSuccess(`${data.message} Compulsory: ${money(data.protectedAmount)}; member allocation: ${money(data.distributableAmount)}.`);
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to recalculate this scheduled deduction.");
+        } finally {
+            setRecalculatingDepositId(null);
+        }
+    };
+
     const searchReceipts = async (event) => {
         event.preventDefault();
         setError("");
@@ -1069,7 +1085,10 @@ function Collections() {
                 <div className="pending-deposit-list">{pendingDeposits.map((deposit) => <article key={deposit.pendingDepositId}>
                     <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
                     <div><strong>{money(deposit.amount)}</strong><span>{money(deposit.protectedAmount)} compulsory · {money(deposit.distributableAmount)} member allocation</span><span>{deposit.status === "ready_to_post" ? "Member authorized" : "Awaiting member"}</span></div>
-                    <button type="button" className="primary-button" disabled={deposit.status !== "ready_to_post" || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>
+                    <div className="report-actions">
+                        {deposit.paymentMethodCode === "BANK_SCHEDULE" && <button type="button" className="table-action-button" disabled={recalculatingDepositId === deposit.pendingDepositId} onClick={() => recalculateDeposit(deposit.pendingDepositId)}>{recalculatingDepositId === deposit.pendingDepositId ? "Recalculating..." : "Recalculate"}</button>}
+                        <button type="button" className="primary-button" disabled={deposit.status !== "ready_to_post" || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>
+                    </div>
                 </article>)}</div>
             </section>
 
