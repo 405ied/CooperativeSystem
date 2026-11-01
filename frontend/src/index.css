@@ -1021,6 +1021,15 @@
     color: #8c9590;
 }
 
+.member-search-select { position: relative; width: 100%; }
+.member-search-input { min-height: 43px; padding: 10px 12px; }
+.member-search-options { position: absolute; z-index: 60; top: calc(100% + 5px); left: 0; right: 0; max-height: 300px; overflow-y: auto; border: 1px solid #d5ddd8; border-radius: 10px; background: #fff; box-shadow: 0 12px 28px rgba(17, 42, 29, .16); }
+.member-search-options button { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 10px 12px; border: 0; border-bottom: 1px solid #edf1ee; background: #fff; color: #173d2a; text-align: left; cursor: pointer; }
+.member-search-options button:hover, .member-search-options button:focus-visible { background: #f1f7f3; outline: none; }
+.member-search-options button strong { font-size: 13px; }
+.member-search-options button span, .member-search-options p { margin: 0; color: #758078; font-size: 11px; }
+.member-search-options p { padding: 12px; }
+
 .money-input {
     display: flex;
 

@@ -6,6 +6,7 @@ import {
 
 import api from "../api/api";
 import DashboardLayout from "../layouts/DashboardLayout";
+import MemberSearchSelect from "../components/MemberSearchSelect";
 
 
 function Collections() {
@@ -808,54 +809,12 @@ function Collections() {
                         <FormField
                             label="Member"
                         >
-                            <select
-                                value={
-                                    form.memberId
-                                }
-                                onChange={
-                                    event =>
-                                        changeField(
-                                            "memberId",
-                                            event.target.value
-                                        )
-                                }
-                                required
-                            >
-
-                                <option value="">
-                                    Select member
-                                </option>
-
-                                {
-                                    members.map(
-                                        member => {
-
-                                            const id =
-                                                member.member_id ||
-                                                member.memberId;
-
-                                            const no =
-                                                member.membership_no ||
-                                                member.membershipNo;
-
-                                            const name =
-                                                member.memberName ||
-                                                `${member.first_name || member.firstName || ""} ${member.last_name || member.lastName || ""}`.trim();
-
-
-                                            return (
-                                                <option
-                                                    key={id}
-                                                    value={id}
-                                                >
-                                                    {no} · {name}
-                                                </option>
-                                            );
-                                        }
-                                    )
-                                }
-
-                            </select>
+                            <MemberSearchSelect
+                                members={members}
+                                value={form.memberId}
+                                onChange={(memberId) => changeField("memberId", memberId)}
+                                disabled={loading}
+                            />
                         </FormField>
 
 

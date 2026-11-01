@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import api from "../api/api";
 import DashboardLayout from "../layouts/DashboardLayout";
 import LoanEligibilityCard from "../components/LoanEligibilityCard";
+import MemberSearchSelect from "../components/MemberSearchSelect";
 
 const money = (value) => new Intl.NumberFormat("en-NG", {
     style: "currency", currency: "NGN", minimumFractionDigits: 2,
@@ -85,6 +86,7 @@ function InternalBusiness() {
 
     const submit = async (event) => {
         event.preventDefault();
+        if (!form.memberId) { setError("Search for and select a member before continuing."); return; }
         if (validation) return;
         setSubmitting(true); setError(""); setMessage("");
         try {
@@ -113,7 +115,7 @@ function InternalBusiness() {
                     <div className="panel-header"><div><span className="section-eyebrow">New transaction</span><h3>Asset purchase request</h3></div></div>
                     <div className="form-grid">
                         <label className="payment-field loan-field-full"><span>Business product</span><select name="productCode" required value={form.productCode} onChange={update}><option value="STANDARD_INTERNAL">Standard Internal Business — 10% markup</option><option value="RAMADAN_FOODSTUFF">Ramadan Foodstuff — 5% markup, 3 months</option><option value="ILEYA_RAM">Ileya Ram — 5% markup, 4 months</option></select></label>
-                        <label className="payment-field loan-field-full"><span>Member</span><select name="memberId" required value={form.memberId} onChange={update} disabled={loading}><option value="">Select an active member</option>{members.filter((member) => member.status === "active").map((member) => <option key={member.member_id || member.memberId} value={member.member_id || member.memberId}>{member.membership_no || member.membershipNo} — {member.memberName || `${member.first_name || ""} ${member.last_name || ""}`}</option>)}</select></label>
+                        <label className="payment-field loan-field-full"><span>Member</span><MemberSearchSelect members={members.filter((member) => member.status === "active")} value={form.memberId} onChange={(memberId) => setForm((current) => ({ ...current, memberId }))} disabled={loading} /></label>
                         <label className="payment-field loan-field-full"><span>Item or asset description</span><textarea name="itemDescription" rows="3" required value={form.itemDescription} onChange={update} /></label>
                         <label className="payment-field"><span>Cooperative cost price (NGN)</span><input name="costPrice" type="number" min="0.01" step="0.01" required value={form.costPrice} onChange={update} /></label>
                         <label className="payment-field"><span>Tenure (months)</span><input name="tenureMonths" type="number" min="1" max={requiredTenure || 10} readOnly={isSeasonalProduct} required value={form.tenureMonths} onChange={update} /></label>
