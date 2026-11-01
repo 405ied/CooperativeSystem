@@ -465,6 +465,7 @@ const postMemberPayment = async (req, res) => {
 
                         WHERE external_reference = ?
                           AND payment_method_id = ?
+                          AND status <> 'reversed'
 
                         LIMIT 1
                         `,
@@ -1698,7 +1699,7 @@ if (
                                 ON bt.business_id = bi.business_id
                             WHERE bt.member_id = ?
                               AND bt.business_type = 'internal'
-                              AND bt.status = 'active'
+                              AND bt.status IN ('active', 'defaulted')
                               AND bi.status IN (
                                   'pending',
                                   'partially_paid',
@@ -1824,7 +1825,7 @@ if (
 
                     WHERE fa.member_id = ?
 
-                      AND fa.status = 'active'
+                      AND fa.status IN ('active', 'restructured', 'defaulted')
 
                       AND fi.status IN (
                           'pending',
@@ -2515,7 +2516,7 @@ if (
 
                         WHERE fa.member_id = ?
 
-                          AND fa.status = 'active'
+                          AND fa.status IN ('active', 'restructured', 'defaulted')
 
                           AND fi.status IN (
                               'pending',
@@ -2853,8 +2854,7 @@ if (
                           AND bt.business_type =
                               'internal'
 
-                          AND bt.status =
-                              'active'
+                          AND bt.status IN ('active', 'defaulted')
 
                           AND bi.status IN (
                               'pending',
@@ -3210,6 +3210,23 @@ if (
                         2
                     )}.`
                 );
+            }
+
+            if (req.body.requireRequestedAllocations === true) {
+                const requestedLoan = Number(instructions.loanPayment || 0);
+                const appliedLoan = Number((allocations.normalLoan + allocations.compassionLoan).toFixed(2));
+                const requestedBusiness = Number(instructions.businessPayment || 0);
+                const appliedBusiness = Number(allocations.internalBusiness || 0);
+                const requestedTargetSavings = Number(instructions.targetSavings || 0);
+                const appliedTargetSavings = Number(allocations.targetSavings || 0);
+                const allocationIssues = [];
+                if (appliedLoan + 0.009 < requestedLoan) allocationIssues.push(`Loan repayment requested ${requestedLoan.toFixed(2)} but only ${appliedLoan.toFixed(2)} could be applied.`);
+                if (appliedBusiness + 0.009 < requestedBusiness) allocationIssues.push(`Internal business repayment requested ${requestedBusiness.toFixed(2)} but only ${appliedBusiness.toFixed(2)} could be applied.`);
+                if (appliedTargetSavings + 0.009 < requestedTargetSavings) allocationIssues.push(`Iléya or Ramadan savings requested ${requestedTargetSavings.toFixed(2)} but only ${appliedTargetSavings.toFixed(2)} could be applied.`);
+                if (allocationIssues.length) {
+                    await connection.rollback();
+                    return res.status(422).json({ success: false, code: "ALLOCATION_MISMATCH", message: `This allocation does not match the member's instructions. ${allocationIssues.join(" ")} Return it to the member for correction before final posting.` });
+                }
             }
 
             if (req.body.previewOnly) {
@@ -3773,6 +3790,7 @@ router.get(
             const [receipts] = await pool.query(`
                 SELECT r.receipt_id, r.receipt_no, r.receipt_date, r.amount,
                        r.external_reference, r.status, r.reversal_reason, r.reversed_at,
+                       EXISTS (SELECT 1 FROM pending_member_deposits pd WHERE pd.receipt_id = r.receipt_id) AS has_pending_deposit,
                        m.member_id, m.membership_no,
                        CONCAT_WS(' ', m.first_name, m.middle_name, m.last_name) AS member_name,
                        pm.name AS payment_method
@@ -3814,6 +3832,7 @@ router.get(
                     amount: Number(receipt.amount),
                     externalReference: receipt.external_reference,
                     status: receipt.status,
+                    hasPendingDeposit: Boolean(receipt.has_pending_deposit),
                     reversalReason: receipt.reversal_reason,
                     reversedAt: receipt.reversed_at,
                     memberId: receipt.member_id,
@@ -5063,6 +5082,16 @@ router.post(
                 ]
             );
 
+            // Return a reversed two-stage deposit to the member for a fresh allocation.
+            await connection.query(`
+                UPDATE pending_member_deposits
+                SET status = 'awaiting_member',
+                    loan_payment = 0.00, business_payment = 0.00,
+                    target_savings = 0.00, ordinary_savings = 0.00,
+                    member_authorized_at = NULL, posted_at = NULL
+                WHERE receipt_id = ? AND status = 'posted'
+            `, [receiptId]);
+
 
             await connection.commit();
 
@@ -5124,6 +5153,58 @@ router.post(
         }
     }
 );
+router.post("/receipts/:receiptId/reopen-allocation", authenticateToken,
+    requireRole("Super Administrator", "Financial Secretary"), async (req, res) => {
+        const connection = await pool.getConnection();
+        try {
+            await connection.beginTransaction();
+            const receiptId = Number(req.params.receiptId);
+            const [rows] = await connection.query(`
+                SELECT r.status AS receipt_status, pd.pending_deposit_id, pd.status AS deposit_status
+                FROM receipts r
+                LEFT JOIN pending_member_deposits pd ON pd.receipt_id = r.receipt_id
+                WHERE r.receipt_id = ?
+                FOR UPDATE
+            `, [receiptId]);
+            const linkedDeposit = rows[0];
+            if (!linkedDeposit) {
+                await connection.rollback();
+                return res.status(404).json({ success: false, message: "Receipt not found." });
+            }
+            if (linkedDeposit.receipt_status !== "reversed") {
+                await connection.rollback();
+                return res.status(409).json({ success: false, message: "Only a reversed receipt can be returned for member reallocation." });
+            }
+            if (!linkedDeposit.pending_deposit_id) {
+                await connection.rollback();
+                return res.status(409).json({ success: false, message: "This receipt has no linked member deposit to reopen." });
+            }
+            if (linkedDeposit.deposit_status === "awaiting_member") {
+                await connection.rollback();
+                return res.json({ success: true, message: "This deposit is already available to the member for reallocation." });
+            }
+            if (linkedDeposit.deposit_status !== "posted") {
+                await connection.rollback();
+                return res.status(409).json({ success: false, message: "The linked deposit is not in a state that can be reopened." });
+            }
+            await connection.query(`
+                UPDATE pending_member_deposits
+                SET status = 'awaiting_member', loan_payment = 0.00, business_payment = 0.00,
+                    target_savings = 0.00, ordinary_savings = 0.00,
+                    member_authorized_at = NULL, posted_at = NULL
+                WHERE pending_deposit_id = ?
+            `, [linkedDeposit.pending_deposit_id]);
+            await connection.commit();
+            return res.json({ success: true, message: "The reversed deposit is now available to the member for reallocation." });
+        } catch (error) {
+            await connection.rollback();
+            console.error("Reopen reversed member allocation error:", error);
+            return res.status(500).json({ success: false, message: error.message || "Unable to return this deposit for reallocation." });
+        } finally {
+            connection.release();
+        }
+    });
+
 router.post("/pending-deposits", authenticateToken,
     requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
     try {
@@ -5189,11 +5270,82 @@ router.get("/pending-deposits", authenticateToken,
     }
 });
 
+router.post("/pending-deposits/:pendingDepositId/preview-allocation", authenticateToken,
+    requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
+        try {
+            const pendingDepositId = Number(req.params.pendingDepositId);
+            const [rows] = await pool.query(`
+                SELECT pd.*, m.membership_no,
+                       DATE_FORMAT(pd.payment_date, '%Y-%m-%d') AS normalized_payment_date
+                FROM pending_member_deposits pd
+                JOIN members m ON m.member_id = pd.member_id
+                WHERE pd.pending_deposit_id = ?
+                LIMIT 1
+            `, [pendingDepositId]);
+            const deposit = rows[0];
+            if (!deposit) return res.status(404).json({ success: false, message: "Pending deposit not found." });
+            if (!["awaiting_member", "ready_to_post"].includes(deposit.status)) return res.status(409).json({ success: false, message: "This deposit cannot be previewed while it is being posted." });
+
+            const compulsory = typeof deposit.compulsory_allocations === "string"
+                ? JSON.parse(deposit.compulsory_allocations || "{}")
+                : (deposit.compulsory_allocations || {});
+            let previewStatus = 200;
+            let previewBody;
+            const previewResponse = {
+                status(code) { previewStatus = code; return this; },
+                json(body) { previewBody = body; return this; }
+            };
+            await postMemberPayment({ ...req, body: {
+                memberId: deposit.member_id,
+                paymentMethodId: deposit.payment_method_id,
+                bankAccountId: deposit.bank_account_id,
+                paymentDate: deposit.normalized_payment_date,
+                totalAmount: Number(deposit.amount),
+                externalReference: deposit.external_reference,
+                instructions: {
+                    loanPayment: Number(deposit.loan_payment || 0) + Number(compulsory.normalLoan || 0) + Number(compulsory.compassionLoan || 0),
+                    businessPayment: Number(deposit.business_payment || 0) + Number(compulsory.internalBusiness || 0),
+                    targetSavings: Number(deposit.target_savings || 0),
+                    ordinarySavings: Number(deposit.ordinary_savings || 0)
+                },
+                scheduledAllocationOverride: true,
+                disableStandingInstruction: true,
+                previewOnly: true
+            } }, previewResponse);
+            if (previewStatus >= 400 || !previewBody?.success) return res.status(previewStatus).json(previewBody || { success: false, message: "Unable to preview this allocation." });
+
+            const allocations = previewBody.preview.allocations || {};
+            const requested = {
+                loanPayment: Number(deposit.loan_payment || 0) + Number(compulsory.normalLoan || 0) + Number(compulsory.compassionLoan || 0),
+                businessPayment: Number(deposit.business_payment || 0) + Number(compulsory.internalBusiness || 0),
+                targetSavings: Number(deposit.target_savings || 0),
+                ordinarySavings: Number(deposit.ordinary_savings || 0)
+            };
+            const applied = {
+                loanPayment: Number((Number(allocations.normalLoan || 0) + Number(allocations.compassionLoan || 0)).toFixed(2)),
+                businessPayment: Number(allocations.internalBusiness || 0),
+                targetSavings: Number(allocations.targetSavings || 0),
+                ordinarySavings: Number(allocations.ordinarySavings || 0)
+            };
+            const issues = [];
+            if (applied.loanPayment + 0.009 < requested.loanPayment) issues.push(`Loan repayment requested ${requested.loanPayment.toFixed(2)} but only ${applied.loanPayment.toFixed(2)} can be applied.`);
+            if (applied.businessPayment + 0.009 < requested.businessPayment) issues.push(`Internal business repayment requested ${requested.businessPayment.toFixed(2)} but only ${applied.businessPayment.toFixed(2)} can be applied.`);
+            if (applied.targetSavings + 0.009 < requested.targetSavings) issues.push(`Iléya or Ramadan savings requested ${requested.targetSavings.toFixed(2)} but only ${applied.targetSavings.toFixed(2)} can be applied.`);
+
+            return res.json({ success: true, valid: issues.length === 0, issues, requested, applied,
+                compulsoryAmount: Number(deposit.protected_amount), distributableAmount: Number(deposit.distributable_amount),
+                membershipNo: deposit.membership_no });
+        } catch (error) {
+            console.error("Pending deposit allocation preview error:", error);
+            return res.status(500).json({ success: false, message: error.message || "Unable to preview this allocation." });
+        }
+    });
+
 router.post("/pending-deposits/:pendingDepositId/finalize", authenticateToken,
     requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
     const pendingDepositId = Number(req.params.pendingDepositId);
     try {
-        const [rows] = await pool.query("SELECT * FROM pending_member_deposits WHERE pending_deposit_id = ? LIMIT 1", [pendingDepositId]);
+        const [rows] = await pool.query("SELECT pd.*, DATE_FORMAT(pd.payment_date, '%Y-%m-%d') AS normalized_payment_date FROM pending_member_deposits pd WHERE pd.pending_deposit_id = ? LIMIT 1", [pendingDepositId]);
         const deposit = rows[0];
         if (!deposit) return res.status(404).json({ success: false, message: "Pending deposit not found." });
         if (deposit.status !== "ready_to_post") return res.status(409).json({ success: false, message: "The member must authorize this allocation before final posting." });
@@ -5206,14 +5358,21 @@ router.post("/pending-deposits/:pendingDepositId/finalize", authenticateToken,
             ? JSON.parse(deposit.compulsory_allocations) : (deposit.compulsory_allocations || {});
         await postMemberPayment({ ...req, body: {
             memberId: deposit.member_id, paymentMethodId: deposit.payment_method_id,
-            bankAccountId: deposit.bank_account_id, paymentDate: deposit.payment_date,
+            bankAccountId: deposit.bank_account_id, paymentDate: deposit.normalized_payment_date,
             totalAmount: Number(deposit.amount), externalReference: deposit.external_reference,
             instructions: { loanPayment: Number(deposit.loan_payment) + Number(compulsory.normalLoan || 0) + Number(compulsory.compassionLoan || 0),
                 businessPayment: Number(deposit.business_payment) + Number(compulsory.internalBusiness || 0),
-                targetSavings: Number(deposit.target_savings), ordinarySavings: Number(deposit.ordinary_savings) }
+                targetSavings: Number(deposit.target_savings), ordinarySavings: Number(deposit.ordinary_savings) },
+            scheduledAllocationOverride: true,
+            disableStandingInstruction: true,
+            requireRequestedAllocations: true
         } }, responseProxy);
         if (responseStatus >= 400 || !responseBody?.success) {
-            await pool.query("UPDATE pending_member_deposits SET status = 'ready_to_post' WHERE pending_deposit_id = ?", [pendingDepositId]);
+            if (responseStatus === 422 && responseBody?.code === "ALLOCATION_MISMATCH") {
+                await pool.query("UPDATE pending_member_deposits SET status = 'awaiting_member', member_authorized_at = NULL WHERE pending_deposit_id = ?", [pendingDepositId]);
+            } else {
+                await pool.query("UPDATE pending_member_deposits SET status = 'ready_to_post' WHERE pending_deposit_id = ?", [pendingDepositId]);
+            }
             return res.status(responseStatus).json(responseBody || { success: false, message: "Unable to post the deposit." });
         }
         await pool.query("UPDATE pending_member_deposits SET status = 'posted', receipt_id = ?, posted_at = NOW() WHERE pending_deposit_id = ?", [responseBody.receipt.receiptId, pendingDepositId]);

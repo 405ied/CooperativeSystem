@@ -1699,8 +1699,16 @@
 .member-protected-summary div { display: flex; justify-content: space-between; gap: 15px; color: #735710; }
 .member-protected-summary small { display: block; margin-top: 7px; color: #756b51; font-size: 11px; }
 .pending-deposit-panel { margin-top: 22px; }
-.pending-deposit-list article { padding: 14px 0; border-bottom: 1px solid #e9efeb; }
-.pending-deposit-list article > div:nth-child(2) { text-align: right; }
+.pending-deposit-list article { display: block; padding: 14px 0; border-bottom: 1px solid #e9efeb; }
+.pending-deposit-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.pending-deposit-row > div:nth-child(2) { text-align: right; }
+.pending-deposit-preview { display: grid; gap: 8px; margin-top: 14px; padding: 14px; border-radius: 12px; background: #f1f7f3; color: #174f36; }
+.pending-deposit-preview.invalid { background: #fff4ed; color: #8a3d16; }
+.allocation-preview-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.allocation-preview-columns > div { display: grid; gap: 5px; }
+.allocation-preview-columns span { color: inherit; font-size: 12px; }
+.allocation-preview-columns span strong { display: inline; }
+.pending-deposit-preview > span, .pending-deposit-preview small { font-size: 12px; }
 .member-transaction-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(300px, .85fr); gap: 22px; align-items: start; }
 .member-transaction-list { display: grid; gap: 9px; margin-top: 16px; }
 .member-transaction-list button { display: flex; justify-content: space-between; gap: 15px; width: 100%; padding: 14px; border: 1px solid #e1e9e4; border-radius: 12px; background: white; color: inherit; text-align: left; cursor: pointer; }
@@ -1714,7 +1722,7 @@
 .member-allocation-list strong { color: #174b30; }
 .member-receipt-link { cursor: pointer; }
 .member-receipt-link:hover { background: #f8fbf9; }
-@media (max-width: 620px) { .member-deposit-allocation { grid-template-columns: 1fr; } .pending-deposit-list article { align-items: flex-start; flex-wrap: wrap; } }
+@media (max-width: 620px) { .member-deposit-allocation { grid-template-columns: 1fr; } .pending-deposit-row { align-items: flex-start; flex-wrap: wrap; } .allocation-preview-columns { grid-template-columns: 1fr; } }
 @media (max-width: 800px) { .member-transaction-layout { grid-template-columns: 1fr; } .member-transaction-detail { position: static; } }
 .member-update-list { display: grid; gap: 9px; margin-top: 15px; }
 .member-update-list > button { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; width: 100%; padding: 12px; border: 1px solid #e3ebe6; border-radius: 12px; background: #fff; color: inherit; text-align: left; cursor: pointer; }

@@ -41,6 +41,8 @@ function Collections() {
     const [pendingDeposits, setPendingDeposits] = useState([]);
     const [finalizingId, setFinalizingId] = useState(null);
     const [recalculatingDepositId, setRecalculatingDepositId] = useState(null);
+    const [previewingDepositId, setPreviewingDepositId] = useState(null);
+    const [allocationPreviews, setAllocationPreviews] = useState({});
     const [receipts, setReceipts] = useState([]);
     const [receiptSearch, setReceiptSearch] = useState("");
     const [reversingReceipt, setReversingReceipt] = useState(null);
@@ -136,6 +138,7 @@ function Collections() {
                     optionsResponse.data;
 
                 setPendingDeposits(pendingResponse.data.deposits || []);
+                setAllocationPreviews({});
                 setReceipts(receiptResponse.data.receipts || []);
 
 
@@ -554,10 +557,30 @@ function Collections() {
             const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/finalize`);
             setResult(data.receipt);
             setSuccess("Member allocation posted successfully. The receipt is ready.");
+            setAllocationPreviews((current) => { const next = { ...current }; delete next[pendingDepositId]; return next; });
             await loadPage();
         } catch (requestError) {
             setError(requestError.response?.data?.message || "Unable to post this allocated deposit.");
+            if (requestError.response?.data?.code === "ALLOCATION_MISMATCH") {
+                setAllocationPreviews((current) => { const next = { ...current }; delete next[pendingDepositId]; return next; });
+                await loadPage();
+            }
         } finally { setFinalizingId(null); }
+    };
+
+    const previewDepositAllocation = async (pendingDepositId) => {
+        setPreviewingDepositId(pendingDepositId);
+        setError("");
+        setSuccess("");
+        try {
+            const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/preview-allocation`);
+            setAllocationPreviews((current) => ({ ...current, [pendingDepositId]: data }));
+            setSuccess(data.valid ? "Allocation preview is ready and the selected repayments can be applied." : "Allocation preview found amounts that cannot be applied as requested. Return it to the member for correction.");
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to preview this member allocation.");
+        } finally {
+            setPreviewingDepositId(null);
+        }
     };
 
     const recalculateDeposit = async (pendingDepositId) => {
@@ -596,10 +619,27 @@ function Collections() {
             setReversingReceipt(null); setReversalReason("");
             const response = await api.get("/collections/receipts", { params: { search: receiptSearch.trim() } });
             setReceipts(response.data.receipts || []);
+            await loadPage();
         } catch (requestError) {
             setError(requestError.response?.data?.message || "Unable to reverse this receipt.");
         } finally {
             setReversing(false);
+        }
+    };
+
+    const reopenReversedAllocation = async (receipt) => {
+        setError("");
+        setSuccess("");
+        try {
+            const { data } = await api.post(`/collections/receipts/${receipt.receiptId}/reopen-allocation`);
+            setSuccess(data.message || "The reversed deposit is available for member reallocation.");
+            const [receiptResponse] = await Promise.all([
+                api.get("/collections/receipts", { params: { search: receiptSearch.trim() } }),
+                loadPage()
+            ]);
+            setReceipts(receiptResponse.data.receipts || []);
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to return this deposit for reallocation.");
         }
     };
 
@@ -1082,14 +1122,30 @@ function Collections() {
             <section className="dashboard-panel pending-deposit-panel">
                 <div className="panel-header"><div><span className="section-eyebrow">Two-stage posting</span><h3>Deposits awaiting completion</h3><p>Only current-period development and feasibility levies are reserved; members allocate the balance.</p><small>Restoring October levy payments credits the same amounts to members’ Ordinary Savings, preserving the original bank receipts.</small></div><div className="report-actions"><button type="button" className="table-action-button" disabled={restoringOctoberLevies || loading || recalculatingSchedule} onClick={restoreOctoberScheduledLevies}>{restoringOctoberLevies ? "Restoring..." : "Restore October Levies & Recalculate"}</button><button type="button" className="table-action-button" disabled={recalculatingSchedule || loading || restoringOctoberLevies} onClick={recalculateScheduledDeposits}>{recalculatingSchedule ? "Recalculating..." : "Recalculate Scheduled Deposits"}</button><button type="button" className="secondary-button" onClick={loadPage}>Refresh</button></div></div>
                 {!pendingDeposits.length && <p className="member-empty-state">There are no deposits awaiting member allocation.</p>}
-                <div className="pending-deposit-list">{pendingDeposits.map((deposit) => <article key={deposit.pendingDepositId}>
-                    <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
-                    <div><strong>{money(deposit.amount)}</strong><span>{money(deposit.protectedAmount)} compulsory · {money(deposit.distributableAmount)} member allocation</span><span>{deposit.status === "ready_to_post" ? "Member authorized" : "Awaiting member"}</span></div>
-                    <div className="report-actions">
-                        {['awaiting_member', 'ready_to_post'].includes(deposit.status) && <button type="button" className="table-action-button" disabled={recalculatingDepositId === deposit.pendingDepositId} onClick={() => recalculateDeposit(deposit.pendingDepositId)}>{recalculatingDepositId === deposit.pendingDepositId ? "Recalculating..." : "Recalculate"}</button>}
-                        <button type="button" className="primary-button" disabled={deposit.status !== "ready_to_post" || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>
-                    </div>
-                </article>)}</div>
+                <div className="pending-deposit-list">{pendingDeposits.map((deposit) => {
+                    const allocationPreview = allocationPreviews[deposit.pendingDepositId];
+                    const allocationNames = { normalLoan: "Normal loan repayment", compassionLoan: "Compassion loan repayment", internalBusiness: "Internal business repayment", developmentLevy: "Development levy", feasibilityLevy: "Feasibility levy", targetSavings: "Iléya or Ramadan savings", ordinarySavings: "Ordinary savings" };
+                    return <article key={deposit.pendingDepositId}>
+                        <div className="pending-deposit-row">
+                            <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
+                            <div><strong>{money(deposit.amount)}</strong><span>{money(deposit.protectedAmount)} compulsory · {money(deposit.distributableAmount)} member allocation</span><span>{deposit.status === "ready_to_post" ? "Member authorized" : deposit.status === "processing" ? "Posting in progress" : "Awaiting member"}</span></div>
+                            <div className="report-actions">
+                                {['awaiting_member', 'ready_to_post'].includes(deposit.status) && <button type="button" className="table-action-button" disabled={recalculatingDepositId === deposit.pendingDepositId} onClick={() => recalculateDeposit(deposit.pendingDepositId)}>{recalculatingDepositId === deposit.pendingDepositId ? "Recalculating..." : "Recalculate"}</button>}
+                                {deposit.status === "ready_to_post" && <button type="button" className="table-action-button" disabled={previewingDepositId === deposit.pendingDepositId} onClick={() => previewDepositAllocation(deposit.pendingDepositId)}>{previewingDepositId === deposit.pendingDepositId ? "Previewing..." : "Preview allocation"}</button>}
+                                <button type="button" className="primary-button" disabled={deposit.status !== "ready_to_post" || !allocationPreview?.valid || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>
+                            </div>
+                        </div>
+                        {allocationPreview && <div className={`pending-deposit-preview ${allocationPreview.valid ? "valid" : "invalid"}`}>
+                            <strong>{allocationPreview.valid ? "Preview: allocation can be posted" : "Preview: member correction needed"}</strong>
+                            <span>Compulsory deductions: {money(allocationPreview.compulsoryAmount)} · Available for member allocation: {money(allocationPreview.distributableAmount)}</span>
+                            <div className="allocation-preview-columns">
+                                <div><b>Member requested</b>{Object.entries(allocationPreview.requested || {}).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
+                                <div><b>Calculated posting</b>{Object.entries(allocationPreview.applied || {}).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
+                            </div>
+                            {allocationPreview.issues?.map((issue) => <small key={issue}>{issue}</small>)}
+                        </div>}
+                    </article>;
+                })}</div>
             </section>
 
             <section className="dashboard-panel">
@@ -1109,7 +1165,7 @@ function Collections() {
                             <td className="amount-cell">{money(receipt.amount)}</td>
                             <td>{receipt.allocations.length ? receipt.allocations.map((allocation) => <small key={`${receipt.receiptId}-${allocation.allocationType}`}>{allocation.allocationType.replaceAll("_", " ")}: {money(allocation.amount)}</small>) : "—"}</td>
                             <td><span className={`status-badge ${receipt.status}`}>{receipt.status}</span>{receipt.reversalReason && <small>{receipt.reversalReason}</small>}</td>
-                            <td>{receipt.status === "posted" && canReverse ? <button type="button" className="table-action-button" onClick={() => { setReversingReceipt(receipt); setReversalReason(""); }}>Reverse</button> : "—"}</td>
+                            <td>{receipt.status === "posted" && canReverse ? <button type="button" className="table-action-button" onClick={() => { setReversingReceipt(receipt); setReversalReason(""); }}>Reverse</button> : receipt.status === "reversed" && receipt.hasPendingDeposit && canReverse ? <button type="button" className="table-action-button" onClick={() => reopenReversedAllocation(receipt)}>Return for reallocation</button> : "—"}</td>
                         </tr>)}</tbody>
                     </table>
                     {!receipts.length && <div className="empty-state">No matching member-payment receipts found.</div>}
