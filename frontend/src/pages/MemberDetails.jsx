@@ -701,7 +701,7 @@ const saveEligibility =
                             obligations.total
                         )
                     }
-                    subtitle="Loans, business, and other liabilities"
+                    subtitle="Loans, business, levy arrears, and other liabilities"
                     icon="Σ"
                 />
 
@@ -773,6 +773,11 @@ const saveEligibility =
                         <DetailRow
                             label="Other Opening Liability"
                             value={money(obligations.otherMemberLiability || 0)}
+                        />
+
+                        <DetailRow
+                            label="Development Levy Arrears"
+                            value={money(obligations.developmentLevy || 0)}
                         />
 
                         <DetailRow

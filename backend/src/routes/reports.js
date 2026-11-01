@@ -7148,6 +7148,62 @@ router.get(
                     periods.length - 1
                 ];
 
+            const [currentOpeningRows] = await connection.query(`
+                SELECT normal_loan_outstanding, compassion_loan_outstanding,
+                       internal_business_outstanding, external_business_outstanding,
+                       other_member_liability
+                FROM member_opening_balances
+                WHERE member_id = ? AND status IN ('draft', 'posted')
+                  AND effective_date <= CURRENT_DATE
+                LIMIT 1
+            `, [memberId]);
+            const currentOpening = currentOpeningRows[0] || {};
+
+            const [currentLoanRows] = await connection.query(`
+                SELECT fp.product_code,
+                       COALESCE(SUM(fi.total_due - fi.amount_paid), 0) AS outstanding
+                FROM financing_accounts fa
+                JOIN financing_products fp ON fp.product_id = fa.product_id
+                JOIN financing_installments fi ON fi.financing_id = fa.financing_id
+                WHERE fa.member_id = ? AND fp.product_code IN ('QH-001', 'CL-001')
+                GROUP BY fp.product_code
+            `, [memberId]);
+            const currentLoans = { normal: 0, compassion: 0 };
+            for (const row of currentLoanRows) {
+                if (row.product_code === 'QH-001') currentLoans.normal = Number(row.outstanding || 0);
+                if (row.product_code === 'CL-001') currentLoans.compassion = Number(row.outstanding || 0);
+            }
+
+            const [currentBusinessRows] = await connection.query(`
+                SELECT COALESCE(SUM(bi.amount_due - bi.amount_paid), 0) AS outstanding
+                FROM business_transactions bt
+                JOIN business_installments bi ON bi.business_id = bt.business_id
+                WHERE bt.member_id = ? AND bt.business_type = 'internal'
+                  AND bt.status IN ('approved', 'active', 'fully_paid', 'defaulted')
+            `, [memberId]);
+
+            const [currentLevyRows] = await connection.query(`
+                SELECT COALESCE(SUM(mml.development_levy_due - mml.development_levy_paid), 0) AS outstanding
+                FROM member_monthly_levies mml
+                JOIN cooperative_periods cp
+                  ON cp.period_year = mml.period_year AND cp.period_month = mml.period_month
+                WHERE mml.member_id = ? AND cp.end_date <= CURRENT_DATE
+            `, [memberId]);
+
+            const endingObligations = {
+                normalLoan: Number((currentLoans.normal + Number(currentOpening.normal_loan_outstanding || 0)).toFixed(2)),
+                compassionLoan: Number((currentLoans.compassion + Number(currentOpening.compassion_loan_outstanding || 0)).toFixed(2)),
+                internalBusiness: Number(((currentBusinessRows[0]?.outstanding || 0) + Number(currentOpening.internal_business_outstanding || 0)).toFixed(2)),
+                externalBusiness: Number(Number(currentOpening.external_business_outstanding || 0).toFixed(2)),
+                otherMemberLiability: Number(Number(currentOpening.other_member_liability || 0).toFixed(2)),
+                developmentLevy: Number(Number(currentLevyRows[0]?.outstanding || 0).toFixed(2))
+            };
+            endingObligations.total = Number((
+                endingObligations.normalLoan + endingObligations.compassionLoan +
+                endingObligations.internalBusiness + endingObligations.externalBusiness +
+                endingObligations.otherMemberLiability + endingObligations.developmentLevy
+            ).toFixed(2));
+
 
             const overall = {
 
@@ -7333,8 +7389,7 @@ router.get(
 
 
                     endingObligations:
-                        lastPeriod
-                            .outstandingObligations,
+                        endingObligations,
 
 
                     periods
