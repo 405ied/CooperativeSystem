@@ -1086,7 +1086,7 @@ function Collections() {
                     <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
                     <div><strong>{money(deposit.amount)}</strong><span>{money(deposit.protectedAmount)} compulsory · {money(deposit.distributableAmount)} member allocation</span><span>{deposit.status === "ready_to_post" ? "Member authorized" : "Awaiting member"}</span></div>
                     <div className="report-actions">
-                        {deposit.paymentMethodCode === "BANK_SCHEDULE" && <button type="button" className="table-action-button" disabled={recalculatingDepositId === deposit.pendingDepositId} onClick={() => recalculateDeposit(deposit.pendingDepositId)}>{recalculatingDepositId === deposit.pendingDepositId ? "Recalculating..." : "Recalculate"}</button>}
+                        {['awaiting_member', 'ready_to_post'].includes(deposit.status) && <button type="button" className="table-action-button" disabled={recalculatingDepositId === deposit.pendingDepositId} onClick={() => recalculateDeposit(deposit.pendingDepositId)}>{recalculatingDepositId === deposit.pendingDepositId ? "Recalculating..." : "Recalculate"}</button>}
                         <button type="button" className="primary-button" disabled={deposit.status !== "ready_to_post" || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>
                     </div>
                 </article>)}</div>

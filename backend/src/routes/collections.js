@@ -3617,7 +3617,6 @@ router.post("/pending-deposits/:pendingDepositId/recalculate", authenticateToken
             `, [pendingDepositId]);
             const deposit = rows[0];
             if (!deposit) return res.status(404).json({ success: false, message: "Scheduled deposit not found." });
-            if (deposit.payment_method_code !== "BANK_SCHEDULE") return res.status(400).json({ success: false, message: "Only scheduled bank deductions can be recalculated this way." });
             if (!['awaiting_member', 'ready_to_post'].includes(deposit.status)) return res.status(409).json({ success: false, message: "Only unposted scheduled deposits can be recalculated." });
 
             let previewStatus = 200;
