@@ -202,14 +202,15 @@ function MemberPortalDashboard() {
 
                 <section className="member-balance-hero">
                     <span>Total savings</span>
-                    <strong>{money(totals.savings + totals.target)}</strong>
-                    <small>Ordinary and Iléya or Ramadan Savings</small>
+                    <strong>{money(totals.savings + totals.shares)}</strong>
+                    <small>Ordinary savings and share capital</small>
                 </section>
 
                 <section className="member-summary-grid" aria-label="Account summary">
                     <article><span>Ordinary savings</span><strong>{money(totals.savings)}</strong></article>
                     <article><span>Iléya or Ramadan Savings</span><strong>{money(totals.target)}</strong></article>
                     <article><span>Share capital</span><strong>{money(totals.shares)}</strong></article>
+                    <article><span>Total savings</span><strong>{money(totals.savings + totals.shares)}</strong><small>Ordinary savings and share capital</small></article>
                     <article><span>Total assets</span><strong>{money(totals.assets)}</strong><small>Includes other opening assets</small></article>
                     <article><span>Loan liabilities</span><strong>{money(totals.loans)}</strong><small>{portal.financing.count} active account(s) plus posted opening balances</small></article>
                     <article><span>Business liabilities</span><strong>{money(totals.business)}</strong><small>{portal.internalBusiness.count} active account(s) plus posted opening balance</small></article>

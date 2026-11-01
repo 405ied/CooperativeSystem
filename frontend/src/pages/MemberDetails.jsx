@@ -318,6 +318,7 @@ const saveEligibility =
     const currentBalances = history.currentBalances || history.closingBalances;
     const otherOpeningAssets = Number(history.uploadedOpeningBalance?.otherMemberAsset || 0);
     const totalAssets = currentBalances.ordinarySavings + currentBalances.targetSavings + currentBalances.shareCapital + otherOpeningAssets;
+    const totalSavings = currentBalances.ordinarySavings + currentBalances.shareCapital;
 
 
 
@@ -659,6 +660,13 @@ const saveEligibility =
                     }
                     subtitle="Current balance"
                     icon="₦"
+                />
+
+                <StatCard
+                    title="Total Savings"
+                    value={money(totalSavings)}
+                    subtitle="Ordinary savings and share capital"
+                    icon="Σ"
                 />
 
 

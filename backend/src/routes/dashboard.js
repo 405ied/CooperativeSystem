@@ -292,7 +292,7 @@ router.get(
                         accountBalances
                             .ordinarySavings +
                         accountBalances
-                            .targetSavings
+                            .shareCapital
                     ).toFixed(2)
                 );
 
@@ -338,8 +338,22 @@ router.get(
                 );
 
 
-            let normalLoanOutstanding = 0;
-            let compassionLoanOutstanding = 0;
+            const [openingLiabilityRows] = await connection.query(`
+                SELECT
+                    COALESCE(SUM(normal_loan_outstanding), 0) AS normal_loan,
+                    COALESCE(SUM(compassion_loan_outstanding), 0) AS compassion_loan,
+                    COALESCE(SUM(internal_business_outstanding), 0) AS internal_business,
+                    COALESCE(SUM(external_business_outstanding + other_member_liability), 0) AS other_liabilities
+                FROM member_opening_balances
+                WHERE status IN ('draft', 'posted')
+                  AND effective_date <= CURRENT_DATE
+            `);
+            const openingLiabilities = openingLiabilityRows[0] || {};
+
+            let normalLoanOutstanding = Number(openingLiabilities.normal_loan || 0);
+            let compassionLoanOutstanding = Number(openingLiabilities.compassion_loan || 0);
+            const openingInternalBusinessOutstanding = Number(openingLiabilities.internal_business || 0);
+            const otherMemberLiabilities = Number(openingLiabilities.other_liabilities || 0);
 
 
             for (
@@ -406,11 +420,8 @@ router.get(
                 );
 
 
-            const internalBusinessOutstanding =
-                Number(
-                    businessRows[0]
-                        ?.outstanding || 0
-                );
+            const internalBusinessOutstanding = Number(businessRows[0]?.outstanding || 0)
+                + openingInternalBusinessOutstanding;
 
 
             /*
@@ -924,6 +935,7 @@ router.get(
                         normalLoanOutstanding +
                         compassionLoanOutstanding +
                         internalBusinessOutstanding +
+                        otherMemberLiabilities +
                         developmentLevy.outstanding
                     ).toFixed(2)
                 );
@@ -1028,6 +1040,8 @@ router.get(
 
                         internalBusiness:
                             internalBusinessOutstanding,
+
+                        otherMemberLiabilities,
 
                     developmentLevyPosition: {
                         cumulativeDue:

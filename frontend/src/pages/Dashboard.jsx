@@ -261,6 +261,14 @@ function Dashboard() {
 
 
                 <StatCard
+                    title="Other Member Liabilities"
+                    value={money(dashboard.outstandingObligations.otherMemberLiabilities)}
+                    subtitle="Uploaded external business and other liabilities"
+                    icon="◇"
+                />
+
+
+                <StatCard
                     title="Development Levy Arrears"
                     value={
                         money(
@@ -306,7 +314,7 @@ function Dashboard() {
                                 .total
                         )
                     }
-                    subtitle="Loans, business and levy arrears"
+                    subtitle="Loans, business, other member liabilities and levy arrears"
                     icon="Σ"
                 />
 
