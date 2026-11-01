@@ -3604,6 +3604,105 @@ router.post("/scheduled-payments/recalculate", authenticateToken,
         }
     });
 
+router.post("/scheduled-payments/restore-october-levies", authenticateToken,
+    requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
+        const connection = await pool.getConnection();
+        try {
+            await connection.beginTransaction();
+            const [[period]] = await connection.query(`
+                SELECT period_id FROM cooperative_periods
+                WHERE period_year = 2026 AND period_month = 10
+                LIMIT 1 FOR UPDATE
+            `);
+            if (!period) {
+                await connection.rollback();
+                return res.status(404).json({ success: false, message: "The October 2026 cooperative period was not found." });
+            }
+
+            const [glRows] = await connection.query(`
+                SELECT account_code, account_id
+                FROM chart_of_accounts
+                WHERE account_code IN ('1130', '2010') AND is_active = TRUE
+            `);
+            const gl = Object.fromEntries(glRows.map(row => [row.account_code, row.account_id]));
+            if (!gl["1130"] || !gl["2010"]) throw new Error("Development Levy Receivable (1130) and Ordinary Savings (2010) accounts must be configured.");
+
+            const [members] = await connection.query(`
+                SELECT DISTINCT pd.member_id
+                FROM pending_member_deposits pd
+                JOIN payment_methods pm ON pm.payment_method_id = pd.payment_method_id
+                JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date
+                WHERE pm.code = 'BANK_SCHEDULE'
+                  AND pd.status = 'awaiting_member'
+                  AND cp.period_year = 2026 AND cp.period_month = 10
+            `);
+
+            let restoredMembers = 0;
+            let totalReclassified = 0;
+            for (const member of members) {
+                const [levies] = await connection.query(`
+                    SELECT levy_id, development_levy_due, development_levy_paid
+                    FROM member_monthly_levies
+                    WHERE member_id = ? AND period_year = 2026 AND period_month = 10
+                    LIMIT 1 FOR UPDATE
+                `, [member.member_id]);
+                const levy = levies[0];
+                const paid = Number(levy?.development_levy_paid || 0);
+                if (!levy || paid <= 0) continue;
+
+                const [accountRows] = await connection.query(`
+                    SELECT ma.member_account_id
+                    FROM member_accounts ma
+                    JOIN member_account_types mat ON mat.account_type_id = ma.account_type_id
+                    WHERE ma.member_id = ? AND mat.code = 'ORD_SAV' AND ma.status = 'active'
+                    LIMIT 1
+                `, [member.member_id]);
+                if (!accountRows.length) throw new Error(`Ordinary Savings account is not configured for member #${member.member_id}.`);
+
+                const reference = `OCT-LEVY-REALLOC-${member.member_id}-${levy.levy_id}`;
+                const [journalResult] = await connection.query(`
+                    INSERT INTO journal_entries
+                        (entry_date, reference_no, source_type, source_id, description, status, created_by)
+                    VALUES (CURDATE(), ?, 'development_levy_reallocation', ?, ?, 'draft', ?)
+                `, [reference, levy.levy_id, `October 2026 Development Levy reclassified to member Ordinary Savings`, req.user.userId]);
+                const journalId = journalResult.insertId;
+                await connection.query(`
+                    INSERT INTO journal_line_items
+                        (journal_id, account_id, member_id, description, debit, credit)
+                    VALUES (?, ?, ?, ?, ?, 0.00), (?, ?, ?, ?, 0.00, ?)
+                `, [journalId, gl["1130"], member.member_id, `Restore October Development Levy receivable for member #${member.member_id}`, paid,
+                    journalId, gl["2010"], member.member_id, `Reclass October Development Levy to Ordinary Savings for member #${member.member_id}`, paid]);
+                await connection.query(`
+                    INSERT INTO member_ledger_entries
+                        (member_account_id, transaction_date, value_date, direction, amount, reference_no, source_type, source_id, narration)
+                    VALUES (?, NOW(), CURDATE(), 'credit', ?, ?, 'development_levy_reallocation', ?, ?)
+                `, [accountRows[0].member_account_id, paid, reference, journalId, "October 2026 Development Levy reclassified to Ordinary Savings"]);
+                await connection.query(`CALL sp_post_journal(?, ?)`, [journalId, req.user.userId]);
+                await connection.query(`
+                    UPDATE member_monthly_levies
+                    SET development_levy_paid = 0.00, status = 'unpaid', paid_date = NULL
+                    WHERE levy_id = ?
+                `, [levy.levy_id]);
+                restoredMembers += 1;
+                totalReclassified += paid;
+            }
+
+            await connection.commit();
+            return res.json({
+                success: true,
+                restoredMembers,
+                totalReclassified: Number(totalReclassified.toFixed(2)),
+                message: `${restoredMembers} October Development Levy record(s) restored. ₦${totalReclassified.toFixed(2)} was reclassified to member Ordinary Savings.`
+            });
+        } catch (error) {
+            await connection.rollback();
+            console.error("October scheduled levy restoration error:", error);
+            return res.status(500).json({ success: false, message: error.message || "Unable to restore October Development Levy records." });
+        } finally {
+            connection.release();
+        }
+    });
+
 router.get(
     "/receipts",
     authenticateToken,

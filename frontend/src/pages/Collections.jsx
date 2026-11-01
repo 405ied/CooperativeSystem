@@ -49,6 +49,7 @@ function Collections() {
     const [scheduleForm, setScheduleForm] = useState({ bankAccountId: "", paymentDate: new Date().toISOString().slice(0, 10), scheduleReference: "" });
     const [uploadingSchedule, setUploadingSchedule] = useState(false);
     const [recalculatingSchedule, setRecalculatingSchedule] = useState(false);
+    const [restoringOctoberLevies, setRestoringOctoberLevies] = useState(false);
 
 
     const today =
@@ -269,6 +270,22 @@ function Collections() {
             setError(requestError.response?.data?.message || "Unable to recalculate scheduled deductions.");
         } finally {
             setRecalculatingSchedule(false);
+        }
+    };
+
+    const restoreOctoberScheduledLevies = async () => {
+        setRestoringOctoberLevies(true);
+        setError("");
+        setSuccess("");
+        try {
+            const { data } = await api.post("/collections/scheduled-payments/restore-october-levies");
+            await api.post("/collections/scheduled-payments/recalculate");
+            await loadPage();
+            setSuccess(`${data.message} Pending scheduled deductions have been recalculated.`);
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to restore October levy deductions.");
+        } finally {
+            setRestoringOctoberLevies(false);
         }
     };
 
@@ -1047,7 +1064,7 @@ function Collections() {
             </div>
 
             <section className="dashboard-panel pending-deposit-panel">
-                <div className="panel-header"><div><span className="section-eyebrow">Two-stage posting</span><h3>Deposits awaiting completion</h3><p>Recalculate unapproved scheduled deposits to apply the current levy-only compulsory deduction.</p></div><div className="report-actions"><button type="button" className="table-action-button" disabled={recalculatingSchedule || loading} onClick={recalculateScheduledDeposits}>{recalculatingSchedule ? "Recalculating..." : "Recalculate Scheduled Deposits"}</button><button type="button" className="secondary-button" onClick={loadPage}>Refresh</button></div></div>
+                <div className="panel-header"><div><span className="section-eyebrow">Two-stage posting</span><h3>Deposits awaiting completion</h3><p>Only current-period development and feasibility levies are reserved; members allocate the balance.</p><small>Restoring October levy payments credits the same amounts to members’ Ordinary Savings, preserving the original bank receipts.</small></div><div className="report-actions"><button type="button" className="table-action-button" disabled={restoringOctoberLevies || loading || recalculatingSchedule} onClick={restoreOctoberScheduledLevies}>{restoringOctoberLevies ? "Restoring..." : "Restore October Levies & Recalculate"}</button><button type="button" className="table-action-button" disabled={recalculatingSchedule || loading || restoringOctoberLevies} onClick={recalculateScheduledDeposits}>{recalculatingSchedule ? "Recalculating..." : "Recalculate Scheduled Deposits"}</button><button type="button" className="secondary-button" onClick={loadPage}>Refresh</button></div></div>
                 {!pendingDeposits.length && <p className="member-empty-state">There are no deposits awaiting member allocation.</p>}
                 <div className="pending-deposit-list">{pendingDeposits.map((deposit) => <article key={deposit.pendingDepositId}>
                     <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
