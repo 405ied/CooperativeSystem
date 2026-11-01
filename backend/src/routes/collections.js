@@ -2773,6 +2773,43 @@ if (
                         );
                     }
                 }
+
+                if (extraLoanRemaining > 0 && remainingKobo > 0) {
+                    const [openingRows] = await connection.query(`
+                        SELECT opening_balance_id, normal_loan_outstanding, compassion_loan_outstanding
+                        FROM member_opening_balances
+                        WHERE member_id = ? AND status = 'posted' AND effective_date <= ?
+                        LIMIT 1 FOR UPDATE
+                    `, [memberId, paymentDate]);
+                    const opening = openingRows[0];
+                    if (opening) {
+                        const [paidRows] = await connection.query(`
+                            SELECT liability_type, COALESCE(SUM(amount), 0) AS amount_paid
+                            FROM member_opening_liability_repayments
+                            WHERE member_id = ? AND opening_balance_id = ? AND reversed_at IS NULL
+                            GROUP BY liability_type
+                        `, [memberId, opening.opening_balance_id]);
+                        const paidByType = Object.fromEntries(paidRows.map((row) => [row.liability_type, Number(row.amount_paid || 0)]));
+                        for (const liability of [
+                            { type: "normal_loan", key: "normalLoan", column: "normal_loan_outstanding" },
+                            { type: "compassion_loan", key: "compassionLoan", column: "compassion_loan_outstanding" }
+                        ]) {
+                            if (extraLoanRemaining <= 0 || remainingKobo <= 0) break;
+                            const outstanding = Math.max(0, Number(opening[liability.column] || 0) - Number(paidByType[liability.type] || 0));
+                            const paidNow = allocateAvailable(Math.min(outstanding, extraLoanRemaining));
+                            if (paidNow <= 0) continue;
+                            await addReceiptAllocation({ allocationType: "financing_repayment", amount: paidNow });
+                            await connection.query(`
+                                INSERT INTO member_opening_liability_repayments
+                                    (opening_balance_id, member_id, receipt_id, liability_type, amount, payment_date)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                            `, [opening.opening_balance_id, memberId, receiptId, liability.type, paidNow, paymentDate]);
+                            await creditGl(gl["1100"], paidNow, `Opening ${liability.key === "normalLoan" ? "normal" : "compassion"} loan repayment`);
+                            allocations[liability.key] = Number((allocations[liability.key] + paidNow).toFixed(2));
+                            extraLoanRemaining = Number((extraLoanRemaining - paidNow).toFixed(2));
+                        }
+                    }
+                }
             }
                         /*
             |--------------------------------------------------------------------------
@@ -3066,6 +3103,37 @@ if (
                             `,
                             [businessId]
                         );
+                    }
+                }
+
+                if (extraBusinessRemaining > 0 && remainingKobo > 0) {
+                    const [openingRows] = await connection.query(`
+                        SELECT opening_balance_id, internal_business_outstanding
+                        FROM member_opening_balances
+                        WHERE member_id = ? AND status = 'posted' AND effective_date <= ?
+                        LIMIT 1 FOR UPDATE
+                    `, [memberId, paymentDate]);
+                    const opening = openingRows[0];
+                    if (opening) {
+                        const [paidRows] = await connection.query(`
+                            SELECT COALESCE(SUM(amount), 0) AS amount_paid
+                            FROM member_opening_liability_repayments
+                            WHERE member_id = ? AND opening_balance_id = ?
+                              AND liability_type = 'internal_business' AND reversed_at IS NULL
+                        `, [memberId, opening.opening_balance_id]);
+                        const outstanding = Math.max(0, Number(opening.internal_business_outstanding || 0) - Number(paidRows[0]?.amount_paid || 0));
+                        const paidNow = allocateAvailable(Math.min(outstanding, extraBusinessRemaining));
+                        if (paidNow > 0) {
+                            await addReceiptAllocation({ allocationType: "internal_business_repayment", amount: paidNow });
+                            await connection.query(`
+                                INSERT INTO member_opening_liability_repayments
+                                    (opening_balance_id, member_id, receipt_id, liability_type, amount, payment_date)
+                                VALUES (?, ?, ?, 'internal_business', ?, ?)
+                            `, [opening.opening_balance_id, memberId, receiptId, paidNow, paymentDate]);
+                            await creditGl(gl["1110"], paidNow, "Opening internal business repayment");
+                            allocations.internalBusiness = Number((allocations.internalBusiness + paidNow).toFixed(2));
+                            extraBusinessRemaining = Number((extraBusinessRemaining - paidNow).toFixed(2));
+                        }
                     }
                 }
             }
@@ -5020,6 +5088,19 @@ router.post(
                     }
                 }
             }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Reverse any repayments made against uploaded opening liabilities.
+            |--------------------------------------------------------------------------
+            */
+
+            await connection.query(`
+                UPDATE member_opening_liability_repayments
+                SET reversed_at = NOW(), reversed_by = ?
+                WHERE receipt_id = ? AND reversed_at IS NULL
+            `, [req.user.userId, receiptId]);
 
 
             /*

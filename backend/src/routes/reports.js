@@ -6042,6 +6042,21 @@ router.get(
                 LIMIT 1
             `, [memberId]);
             const uploadedOpeningBalance = openingBalanceRows[0] || null;
+            const [openingLiabilityRepaymentRows] = await connection.query(`
+                SELECT liability_type, amount,
+                       DATE_FORMAT(payment_date, '%Y-%m-%d') AS payment_date
+                FROM member_opening_liability_repayments
+                WHERE member_id = ? AND reversed_at IS NULL
+                ORDER BY payment_date, repayment_id
+            `, [memberId]);
+            const openingLiabilityPaidAsOf = (liabilityType, cutoffDate) => {
+                const cutoff = cutoffDate instanceof Date ? cutoffDate.toISOString().slice(0, 10) : String(cutoffDate || "").slice(0, 10);
+                return openingLiabilityRepaymentRows
+                .filter((row) => row.liability_type === liabilityType && row.payment_date <= cutoff)
+                .reduce((sum, row) => sum + Number(row.amount || 0), 0);
+            };
+            const [[reportDateRow]] = await connection.query("SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS report_date");
+            const reportDate = reportDateRow.report_date;
 
             const [currentAccountRows] = await connection.query(`
                 SELECT mat.category,
@@ -6520,6 +6535,20 @@ router.get(
                     }
                 }
 
+                const [openingLoanRepaymentRows] = await connection.query(`
+                    SELECT liability_type, COALESCE(SUM(r.amount), 0) AS total_paid
+                    FROM member_opening_liability_repayments r
+                    JOIN receipts rc ON rc.receipt_id = r.receipt_id
+                    WHERE r.member_id = ? AND r.reversed_at IS NULL
+                      AND rc.status = 'posted'
+                      AND r.payment_date BETWEEN ? AND ?
+                    GROUP BY liability_type
+                `, [memberId, period.start_date, period.end_date]);
+                for (const row of openingLoanRepaymentRows) {
+                    if (row.liability_type === "normal_loan") normalLoanRepayment += Number(row.total_paid || 0);
+                    if (row.liability_type === "compassion_loan") compassionLoanRepayment += Number(row.total_paid || 0);
+                }
+
 
                 /*
                 |--------------------------------------------------------------------------
@@ -6854,9 +6883,9 @@ router.get(
 
                 const openingBalanceApplies = uploadedOpeningBalance &&
                     String(uploadedOpeningBalance.effective_date).slice(0, 10) <= period.end_date;
-                const openingNormalLoanOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.normal_loan_outstanding || 0) : 0;
-                const openingCompassionLoanOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.compassion_loan_outstanding || 0) : 0;
-                const openingInternalBusinessOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.internal_business_outstanding || 0) : 0;
+                const openingNormalLoanOutstanding = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.normal_loan_outstanding || 0) - openingLiabilityPaidAsOf("normal_loan", period.end_date)) : 0;
+                const openingCompassionLoanOutstanding = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.compassion_loan_outstanding || 0) - openingLiabilityPaidAsOf("compassion_loan", period.end_date)) : 0;
+                const openingInternalBusinessOutstanding = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.internal_business_outstanding || 0) - openingLiabilityPaidAsOf("internal_business", period.end_date)) : 0;
                 const openingExternalBusinessOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.external_business_outstanding || 0) : 0;
                 const openingOtherMemberLiability = openingBalanceApplies ? Number(uploadedOpeningBalance.other_member_liability || 0) : 0;
 
@@ -7239,9 +7268,9 @@ router.get(
             `, [memberId]);
 
             const endingObligations = {
-                normalLoan: Number((currentLoans.normal + Number(currentOpening.normal_loan_outstanding || 0)).toFixed(2)),
-                compassionLoan: Number((currentLoans.compassion + Number(currentOpening.compassion_loan_outstanding || 0)).toFixed(2)),
-                internalBusiness: Number((Number(currentBusinessRows[0]?.outstanding || 0) + Number(currentOpening.internal_business_outstanding || 0)).toFixed(2)),
+                normalLoan: Number((currentLoans.normal + Math.max(0, Number(currentOpening.normal_loan_outstanding || 0) - openingLiabilityPaidAsOf("normal_loan", reportDate))).toFixed(2)),
+                compassionLoan: Number((currentLoans.compassion + Math.max(0, Number(currentOpening.compassion_loan_outstanding || 0) - openingLiabilityPaidAsOf("compassion_loan", reportDate))).toFixed(2)),
+                internalBusiness: Number((Number(currentBusinessRows[0]?.outstanding || 0) + Math.max(0, Number(currentOpening.internal_business_outstanding || 0) - openingLiabilityPaidAsOf("internal_business", reportDate))).toFixed(2)),
                 externalBusiness: Number(Number(currentOpening.external_business_outstanding || 0).toFixed(2)),
                 otherMemberLiability: Number(Number(currentOpening.other_member_liability || 0).toFixed(2)),
                 developmentLevy: Number(Number(currentLevyRows[0]?.outstanding || 0).toFixed(2))

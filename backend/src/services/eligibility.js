@@ -219,7 +219,15 @@ if (
     const [legacyRows] = await connection.query(`SELECT normal_loan_outstanding, compassion_loan_outstanding,
         internal_business_outstanding, external_business_outstanding
         FROM member_opening_balances WHERE member_id = ? AND status = 'posted' LIMIT 1`, [memberId]);
-    const legacyNormalLoanOutstanding = Number(legacyRows[0]?.normal_loan_outstanding || 0);
+    const [legacyRepaymentRows] = await connection.query(`
+        SELECT liability_type, COALESCE(SUM(amount), 0) AS amount_paid
+        FROM member_opening_liability_repayments
+        WHERE member_id = ? AND reversed_at IS NULL AND payment_date <= CURRENT_DATE
+        GROUP BY liability_type
+    `, [memberId]);
+    const legacyRepayments = Object.fromEntries(legacyRepaymentRows.map((row) => [row.liability_type, Number(row.amount_paid || 0)]));
+    const legacyNormalLoanOutstanding = Math.max(0, Number(legacyRows[0]?.normal_loan_outstanding || 0) - Number(legacyRepayments.normal_loan || 0));
+    const legacyCompassionLoanOutstanding = Math.max(0, Number(legacyRows[0]?.compassion_loan_outstanding || 0) - Number(legacyRepayments.compassion_loan || 0));
 
     const existingNormalLoanOutstanding =
         Number(
@@ -463,8 +471,8 @@ if (
 
         legacyOpeningLiabilities: {
             normalLoan: legacyNormalLoanOutstanding,
-            compassionLoan: Number(legacyRows[0]?.compassion_loan_outstanding || 0),
-            internalBusiness: Number(legacyRows[0]?.internal_business_outstanding || 0),
+            compassionLoan: legacyCompassionLoanOutstanding,
+            internalBusiness: Math.max(0, Number(legacyRows[0]?.internal_business_outstanding || 0) - Number(legacyRepayments.internal_business || 0)),
             externalBusiness: Number(legacyRows[0]?.external_business_outstanding || 0)
         },
 

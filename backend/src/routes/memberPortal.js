@@ -1330,7 +1330,21 @@ router.get("/me", authenticateMember, async (req, res) => {
             LIMIT 1
         `, [memberId]);
 
-        const opening = openingRows[0] || {};
+        const opening = { ...(openingRows[0] || {}) };
+        const [openingRepaymentRows] = await pool.query(`
+            SELECT liability_type, COALESCE(SUM(amount), 0) AS amount_paid
+            FROM member_opening_liability_repayments
+            WHERE member_id = ? AND reversed_at IS NULL AND payment_date <= CURRENT_DATE
+            GROUP BY liability_type
+        `, [memberId]);
+        const openingRepayments = Object.fromEntries(openingRepaymentRows.map((row) => [row.liability_type, Number(row.amount_paid || 0)]));
+        for (const [column, type] of [
+            ["normal_loan_outstanding", "normal_loan"],
+            ["compassion_loan_outstanding", "compassion_loan"],
+            ["internal_business_outstanding", "internal_business"]
+        ]) {
+            opening[column] = Math.max(0, Number(opening[column] || 0) - Number(openingRepayments[type] || 0));
+        }
 
         const [receiptRows] = await pool.query(
             `

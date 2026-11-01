@@ -8,3 +8,4 @@
 !backend/sql/028_onboarding_and_levy_fee_review.sql
 !backend/sql/029_restore_current_fees_and_schedule_2027.sql
 !backend/sql/030_keep_feasibility_levy_unchanged.sql
+!backend/sql/031_opening_liability_repayments.sql
