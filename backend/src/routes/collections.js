@@ -988,6 +988,19 @@ if (
                     periodFeeRows[0];
             }
 
+            const recordedFeasibilityDue = Number(periodFeeRecord.feasibility_fee_due || 0);
+            const recordedFeasibilityPaid = Number(periodFeeRecord.feasibility_fee_paid || 0);
+            if (recordedFeasibilityDue < feasibilityLevy && recordedFeasibilityPaid < feasibilityLevy) {
+                const revisedStatus = recordedFeasibilityPaid > 0 ? "partially_paid" : "not_triggered";
+                await connection.query(`
+                    UPDATE member_period_fees
+                    SET feasibility_fee_due = ?, status = ?
+                    WHERE member_period_fee_id = ?
+                `, [feasibilityLevy, revisedStatus, periodFeeRecord.member_period_fee_id]);
+                periodFeeRecord.feasibility_fee_due = feasibilityLevy;
+                periodFeeRecord.status = revisedStatus;
+            }
+
             const feasibilityOutstanding =
                 Number(
                     (
@@ -3514,6 +3527,80 @@ router.post("/scheduled-payments/upload", authenticateToken,
         } catch (error) {
             console.error("Scheduled payment upload error:", error);
             return res.status(500).json({ success: false, message: error.message || "Unable to upload scheduled payments." });
+        }
+    });
+
+router.post("/scheduled-payments/recalculate", authenticateToken,
+    requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
+        try {
+            const [deposits] = await pool.query(`
+                SELECT pd.pending_deposit_id, pd.member_id, pd.payment_method_id,
+                       pd.bank_account_id,
+                       DATE_FORMAT(pd.payment_date, '%Y-%m-%d') AS payment_date,
+                       pd.amount, pd.external_reference
+                FROM pending_member_deposits pd
+                JOIN payment_methods pm ON pm.payment_method_id = pd.payment_method_id
+                WHERE pm.code = 'BANK_SCHEDULE' AND pd.status = 'awaiting_member'
+                ORDER BY pd.pending_deposit_id
+            `);
+
+            const recalculated = [];
+            for (const deposit of deposits) {
+                let previewStatus = 200;
+                let previewBody;
+                const previewResponse = {
+                    status(code) { previewStatus = code; return this; },
+                    json(body) { previewBody = body; return this; }
+                };
+                await postMemberPayment({ ...req, body: {
+                    memberId: deposit.member_id,
+                    paymentMethodId: deposit.payment_method_id,
+                    bankAccountId: deposit.bank_account_id,
+                    paymentDate: deposit.payment_date,
+                    totalAmount: Number(deposit.amount),
+                    externalReference: deposit.external_reference,
+                    instructions: {},
+                    disableStandingInstruction: true,
+                    previewOnly: true
+                } }, previewResponse);
+                if (previewStatus >= 400 || !previewBody?.success) {
+                    return res.status(previewStatus).json({
+                        success: false,
+                        message: `Unable to recalculate pending deposit #${deposit.pending_deposit_id}: ${previewBody?.message || "deduction preview failed."}`
+                    });
+                }
+                recalculated.push({ pendingDepositId: deposit.pending_deposit_id, ...previewBody.preview });
+            }
+
+            const connection = await pool.getConnection();
+            try {
+                await connection.beginTransaction();
+                for (const deposit of recalculated) {
+                    await connection.query(`
+                        UPDATE pending_member_deposits
+                        SET protected_amount = ?, distributable_amount = ?, compulsory_allocations = ?
+                        WHERE pending_deposit_id = ? AND status = 'awaiting_member'
+                    `, [deposit.protectedAmount, deposit.distributableAmount,
+                        JSON.stringify(deposit.allocations), deposit.pendingDepositId]);
+                }
+                await connection.commit();
+            } catch (error) {
+                await connection.rollback();
+                throw error;
+            } finally {
+                connection.release();
+            }
+
+            return res.json({
+                success: true,
+                count: recalculated.length,
+                message: recalculated.length
+                    ? `${recalculated.length} scheduled deposit(s) recalculated. Only current-period development and feasibility levies are reserved.`
+                    : "There are no scheduled deposits awaiting member authorization."
+            });
+        } catch (error) {
+            console.error("Scheduled payment recalculation error:", error);
+            return res.status(500).json({ success: false, message: error.message || "Unable to recalculate scheduled payments." });
         }
     });
 

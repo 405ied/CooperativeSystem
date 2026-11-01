@@ -48,6 +48,7 @@ function Collections() {
     const [scheduleFile, setScheduleFile] = useState(null);
     const [scheduleForm, setScheduleForm] = useState({ bankAccountId: "", paymentDate: new Date().toISOString().slice(0, 10), scheduleReference: "" });
     const [uploadingSchedule, setUploadingSchedule] = useState(false);
+    const [recalculatingSchedule, setRecalculatingSchedule] = useState(false);
 
 
     const today =
@@ -245,6 +246,21 @@ function Collections() {
             setError(requestError.response?.data?.message || "Unable to upload the scheduled payment file.");
         } finally {
             setUploadingSchedule(false);
+        }
+    };
+
+    const recalculateScheduledDeposits = async () => {
+        setRecalculatingSchedule(true);
+        setError("");
+        setSuccess("");
+        try {
+            const { data } = await api.post("/collections/scheduled-payments/recalculate");
+            await loadPage();
+            setSuccess(data.message);
+        } catch (requestError) {
+            setError(requestError.response?.data?.message || "Unable to recalculate scheduled deductions.");
+        } finally {
+            setRecalculatingSchedule(false);
         }
     };
 
@@ -1023,7 +1039,7 @@ function Collections() {
             </div>
 
             <section className="dashboard-panel pending-deposit-panel">
-                <div className="panel-header"><div><span className="section-eyebrow">Two-stage posting</span><h3>Deposits awaiting completion</h3></div><button type="button" className="secondary-button" onClick={loadPage}>Refresh</button></div>
+                <div className="panel-header"><div><span className="section-eyebrow">Two-stage posting</span><h3>Deposits awaiting completion</h3><p>Recalculate unapproved scheduled deposits to apply the current levy-only compulsory deduction.</p></div><div className="report-actions"><button type="button" className="table-action-button" disabled={recalculatingSchedule || loading} onClick={recalculateScheduledDeposits}>{recalculatingSchedule ? "Recalculating..." : "Recalculate Scheduled Deposits"}</button><button type="button" className="secondary-button" onClick={loadPage}>Refresh</button></div></div>
                 {!pendingDeposits.length && <p className="member-empty-state">There are no deposits awaiting member allocation.</p>}
                 <div className="pending-deposit-list">{pendingDeposits.map((deposit) => <article key={deposit.pendingDepositId}>
                     <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
