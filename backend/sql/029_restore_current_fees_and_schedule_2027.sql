@@ -12,7 +12,7 @@ VALUES
     ('bylaw_fee_next', '1000', 'number', 'By-law fee effective 2027-01-01'),
     ('passbook_fee_next', '1000', 'number', 'Passbook fee effective 2027-01-01'),
     ('development_levy_monthly_next', '1000', 'number', 'Monthly development levy effective 2027-01-01'),
-    ('feasibility_levy_next', '15', 'number', 'Feasibility study and Fisebililah/Fine levy effective 2027-01-01'),
+    ('feasibility_levy_next', '50', 'number', 'Feasibility study and Fisebililah/Fine levy remains unchanged at 50 effective 2027-01-01'),
     ('share_capital_required_next', '20000', 'number', 'Share Capital remains unchanged at 20000'),
     ('fee_schedule_effective_date', '2027-01-01', 'date', 'Reviewed fee schedule starts January 2027')
 ON DUPLICATE KEY UPDATE

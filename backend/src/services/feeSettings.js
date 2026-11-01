@@ -37,7 +37,7 @@ const futureDefaults = {
     bylaw_fee: 1000,
     passbook_fee: 1000,
     development_levy_monthly: 1000,
-    feasibility_levy: 15,
+    feasibility_levy: 50,
     share_capital_required: 20000
 };
 
