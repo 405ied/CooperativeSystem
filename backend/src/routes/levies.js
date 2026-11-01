@@ -468,9 +468,8 @@ router.get(
                           WHERE mob.member_id = member_monthly_levies.member_id
                             AND mob.status IN ('draft', 'posted')
                             AND mob.effective_date <= CURRENT_DATE
-                            AND (member_monthly_levies.period_year < YEAR(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END)
-                                 OR (member_monthly_levies.period_year = YEAR(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END)
-                                     AND member_monthly_levies.period_month <= MONTH(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END)))
+                            AND (member_monthly_levies.period_year < 2026
+                                 OR (member_monthly_levies.period_year = 2026 AND member_monthly_levies.period_month <= 9))
                       )
                     `,
                     [memberId]

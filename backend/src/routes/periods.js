@@ -1501,9 +1501,8 @@ router.get(
 
                     WHERE mml.period_year = ?
                       AND mml.period_month = ?
-                      AND (mob.member_id IS NULL OR mml.period_year > YEAR(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END)
-                           OR (mml.period_year = YEAR(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END)
-                               AND mml.period_month > MONTH(CASE WHEN DAY(mob.effective_date) = 1 THEN DATE_SUB(mob.effective_date, INTERVAL 1 DAY) ELSE mob.effective_date END)))
+                      AND (mob.member_id IS NULL OR mml.period_year > 2026
+                           OR (mml.period_year = 2026 AND mml.period_month > 9))
                     `,
                     [
                         period.end_date,

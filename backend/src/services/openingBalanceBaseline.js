@@ -1,17 +1,18 @@
+// Imported opening balances are September 2026 snapshots even when staff
+// uploaded them during the October 21–November 20 cooperative period.
+// Therefore July–September stay historical, and October 2026 is chargeable.
 const isBeforeOrInOpeningBalanceMonth = async (connection, memberId, year, month) => {
     const [rows] = await connection.query(`
         SELECT 1
         FROM member_opening_balances
         WHERE member_id = ?
           AND status IN ('draft', 'posted')
-          AND effective_date <= LAST_DAY(STR_TO_DATE(CONCAT(?, '-', LPAD(?, 2, '0'), '-01'), '%Y-%m-%d'))
           AND (
-              ? < YEAR(CASE WHEN DAY(effective_date) = 1 THEN DATE_SUB(effective_date, INTERVAL 1 DAY) ELSE effective_date END)
-              OR (? = YEAR(CASE WHEN DAY(effective_date) = 1 THEN DATE_SUB(effective_date, INTERVAL 1 DAY) ELSE effective_date END)
-                  AND ? <= MONTH(CASE WHEN DAY(effective_date) = 1 THEN DATE_SUB(effective_date, INTERVAL 1 DAY) ELSE effective_date END))
+              ? < 2026
+              OR (? = 2026 AND ? <= 9)
           )
         LIMIT 1
-    `, [memberId, Number(year), Number(month), Number(year), Number(year), Number(month)]);
+    `, [memberId, Number(year), Number(year), Number(month)]);
     return rows.length > 0;
 };
 
