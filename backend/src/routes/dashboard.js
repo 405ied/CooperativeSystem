@@ -338,7 +338,9 @@ router.get(
                 );
 
 
-            const [openingLiabilityRows] = await connection.query(`
+            let openingLiabilityRows;
+            try {
+                [openingLiabilityRows] = await connection.query(`
                 SELECT
                     COALESCE(SUM(GREATEST(mob.normal_loan_outstanding - COALESCE(repayments.normal_loan, 0), 0)), 0) AS normal_loan,
                     COALESCE(SUM(GREATEST(mob.compassion_loan_outstanding - COALESCE(repayments.compassion_loan, 0), 0)), 0) AS compassion_loan,
@@ -356,7 +358,18 @@ router.get(
                 ) repayments ON repayments.member_id = mob.member_id
                 WHERE mob.status IN ('draft', 'posted')
                   AND mob.effective_date <= CURRENT_DATE
-            `);
+                `);
+            } catch (error) {
+                if (error.code !== "ER_NO_SUCH_TABLE") throw error;
+                [openingLiabilityRows] = await connection.query(`
+                    SELECT COALESCE(SUM(normal_loan_outstanding), 0) AS normal_loan,
+                           COALESCE(SUM(compassion_loan_outstanding), 0) AS compassion_loan,
+                           COALESCE(SUM(internal_business_outstanding), 0) AS internal_business,
+                           COALESCE(SUM(external_business_outstanding + other_member_liability), 0) AS other_liabilities
+                    FROM member_opening_balances
+                    WHERE status IN ('draft', 'posted') AND effective_date <= CURRENT_DATE
+                `);
+            }
             const openingLiabilities = openingLiabilityRows[0] || {};
 
             let normalLoanOutstanding = Number(openingLiabilities.normal_loan || 0);
@@ -762,14 +775,19 @@ router.get(
                     }
                 }
 
-                const [openingRepaymentRows] = await connection.query(`
+                let openingRepaymentRows = [];
+                try {
+                    [openingRepaymentRows] = await connection.query(`
                     SELECT r.liability_type, COALESCE(SUM(r.amount), 0) AS total_paid
                     FROM member_opening_liability_repayments r
                     JOIN receipts rc ON rc.receipt_id = r.receipt_id
                     WHERE r.reversed_at IS NULL AND rc.status = 'posted'
                       AND r.payment_date BETWEEN ? AND ?
                     GROUP BY r.liability_type
-                `, [currentPeriod.start_date, currentPeriod.end_date]);
+                    `, [currentPeriod.start_date, currentPeriod.end_date]);
+                } catch (error) {
+                    if (error.code !== "ER_NO_SUCH_TABLE") throw error;
+                }
                 for (const row of openingRepaymentRows) {
                     if (row.liability_type === "normal_loan") periodAllocations.normalLoan += Number(row.total_paid || 0);
                     if (row.liability_type === "compassion_loan") periodAllocations.compassionLoan += Number(row.total_paid || 0);

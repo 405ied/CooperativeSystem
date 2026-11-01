@@ -42,6 +42,16 @@ app.use(express.json());
 const activityAudit = require("./middleware/activityAudit");
 app.use(activityAudit);
 const pool = require("./db");
+const ensureOpeningLiabilityRepaymentsSchema = require("./services/openingLiabilityRepaymentsSchema");
+
+app.use("/api", async (req, res, next) => {
+    try {
+        await ensureOpeningLiabilityRepaymentsSchema(pool);
+    } catch (error) {
+        console.error("Opening liability repayment schema setup failed:", error.message);
+    }
+    next();
+});
 
 const authRoutes = require("./routes/auth");
 const memberRoutes = require("./routes/members");
