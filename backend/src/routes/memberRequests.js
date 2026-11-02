@@ -393,7 +393,13 @@ router.get("/exit-requests", ...requestReviewers, async (req, res) => {
             LEFT JOIN member_profile_transfers pft ON pft.exit_request_id = er.exit_request_id
             ORDER BY FIELD(er.status, 'submitted', 'under_review', 'approved_for_retirement', 'settlement_review', 'converted', 'rejected'), er.created_at`);
         return res.json({ success: true, requests: rows });
-    } catch (error) { return res.status(500).json({ success: false, message: "Unable to load exit and retirement requests." }); }
+    } catch (error) {
+        console.error("Admin exit-request list error:", error.message);
+        if (error.code === "ER_NO_SUCH_TABLE" || error.code === "ER_BAD_FIELD_ERROR") {
+            return res.status(503).json({ success: false, migrationRequired: "backend/sql/033_member_requests_and_retirement.sql", message: "The member exit and retirement tables are not fully installed. Apply migration 033 after migration 032." });
+        }
+        return res.status(500).json({ success: false, message: "Unable to load exit and retirement requests." });
+    }
 });
 
 router.post("/exit-requests/:requestId/review", ...requestReviewers, async (req, res) => {

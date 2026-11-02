@@ -10,7 +10,23 @@ const responseRow = (row) => row && ({ openingBalanceId: row.opening_balance_id,
 
 router.get("/members/:memberId", authenticateToken, controlRoles, async (req, res) => {
     const [rows] = await pool.query("SELECT * FROM member_opening_balances WHERE member_id = ? LIMIT 1", [Number(req.params.memberId)]);
-    res.json({ success: true, balance: responseRow(rows[0]) });
+    let adjustments = [];
+    let adjustmentSchemaReady = true;
+    if (rows[0]) {
+        try {
+            [adjustments] = await pool.query(`
+                SELECT a.adjustment_id, a.adjustment_type, a.from_field, a.to_field, a.amount,
+                       a.reason, a.before_data, a.after_data, a.created_at, u.username AS adjusted_by_name
+                FROM member_opening_balance_adjustments a
+                LEFT JOIN users u ON u.user_id = a.adjusted_by
+                WHERE a.opening_balance_id = ? ORDER BY a.created_at DESC, a.adjustment_id DESC
+            `, [rows[0].opening_balance_id]);
+        } catch (error) {
+            if (error.code !== "ER_NO_SUCH_TABLE") throw error;
+            adjustmentSchemaReady = false;
+        }
+    }
+    res.json({ success: true, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady });
 });
 
 router.put("/members/:memberId", authenticateToken, controlRoles, async (req, res) => {
@@ -29,6 +45,56 @@ router.put("/members/:memberId", authenticateToken, controlRoles, async (req, re
         [memberId,effectiveDate,...amountFields.map((key)=>values[key]),sourceReference,String(req.body.notes||"").trim()||null,req.user.userId,req.user.userId]);
         res.json({ success: true, message: "Opening balances saved as an editable draft." });
     } catch (error) { res.status(500).json({ success: false, message: error.message }); }
+});
+
+router.post("/members/:memberId/reclassify-development-arrears", authenticateToken, controlRoles, async (req, res) => {
+    const memberId = Number(req.params.memberId);
+    const amount = Number(req.body?.amount);
+    const reason = String(req.body?.reason || "").trim();
+    if (!Number.isSafeInteger(memberId) || memberId <= 0 || !Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) !== amount * 100 || reason.length < 5 || reason.length > 500) {
+        return res.status(400).json({ success: false, message: "Enter a positive amount to the nearest kobo and a reason of 5–500 characters." });
+    }
+    const connection = await pool.getConnection();
+    try {
+        await connection.beginTransaction();
+        const [rows] = await connection.query(`
+            SELECT opening_balance_id, development_levy_arrears, other_member_liability, status
+            FROM member_opening_balances WHERE member_id = ? LIMIT 1 FOR UPDATE
+        `, [memberId]);
+        if (!rows.length || rows[0].status !== "posted") {
+            await connection.rollback();
+            return res.status(409).json({ success: false, message: "A posted opening balance is required for a liability reclassification." });
+        }
+        const opening = rows[0];
+        const currentOtherLiability = Number(opening.other_member_liability || 0);
+        const currentArrears = Number(opening.development_levy_arrears || 0);
+        if (amount > currentOtherLiability + 0.001) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: `The amount cannot exceed the current Other Member Liability balance of ₦${currentOtherLiability.toFixed(2)}.` });
+        }
+        const nextOtherLiability = Number((currentOtherLiability - amount).toFixed(2));
+        const nextArrears = Number((currentArrears + amount).toFixed(2));
+        const before = { otherMemberLiability: currentOtherLiability, developmentLevyArrears: currentArrears };
+        const after = { otherMemberLiability: nextOtherLiability, developmentLevyArrears: nextArrears };
+        await connection.query(`
+            UPDATE member_opening_balances
+            SET other_member_liability = ?, development_levy_arrears = ?, updated_by = ?
+            WHERE opening_balance_id = ? AND status = 'posted'
+        `, [nextOtherLiability, nextArrears, req.user.userId, opening.opening_balance_id]);
+        await connection.query(`
+            INSERT INTO member_opening_balance_adjustments
+                (opening_balance_id, member_id, adjustment_type, from_field, to_field,
+                 amount, reason, before_data, after_data, adjusted_by)
+            VALUES (?, ?, 'liability_reclassification', 'other_member_liability',
+                    'development_levy_arrears', ?, ?, ?, ?, ?)
+        `, [opening.opening_balance_id, memberId, amount, reason, JSON.stringify(before), JSON.stringify(after), req.user.userId]);
+        await connection.commit();
+        return res.json({ success: true, message: `₦${amount.toFixed(2)} was moved from Other Member Liability to Development Levy Due Hold. Total liabilities are unchanged.`, balance: after });
+    } catch (error) {
+        await connection.rollback();
+        if (error.code === "ER_NO_SUCH_TABLE") return res.status(503).json({ success: false, migrationRequired: "backend/sql/034_opening_balance_adjustments.sql", message: "Apply migration 034 before recording posted opening-balance corrections." });
+        return res.status(500).json({ success: false, message: "Unable to reclassify the posted opening balance." });
+    } finally { connection.release(); }
 });
 
 router.post("/members/:memberId/post", authenticateToken, controlRoles, async (req, res) => {
