@@ -68,6 +68,9 @@ function InternalBusiness() {
     const installment = tenure > 0 ? Math.floor((sellingPrice / tenure) * 100) / 100 : 0;
 
     const validation = useMemo(() => {
+        if (eligibility?.retirementEligibility && !eligibility.retirementEligibility.canApplyForInternalBusiness) {
+            return "Internal business access is unavailable within 10 months of the member's mandatory retirement date, or until their date details are recorded.";
+        }
         if (isRamadanFoodstuff && tenure !== 3) return "Ramadan Foodstuff must be repaid in exactly 3 months.";
         if (isIleyaRam && tenure !== 4) return "Ileya Ram must be repaid in exactly 4 months.";
         if (!isSeasonalProduct && tenure > 10) return "Internal Business tenure cannot exceed 10 months.";

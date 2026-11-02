@@ -735,6 +735,11 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
         }
 
         const eligibility = await getMemberEligibility(connection, memberId);
+        if (!eligibility.retirementEligibility.canApplyForLoans) {
+            await connection.rollback();
+            removeUploadedFile();
+            return res.status(403).json({ success: false, message: eligibility.retirementEligibility.message || "New loans are unavailable within 18 months of your mandatory retirement date.", retirementEligibility: eligibility.retirementEligibility });
+        }
         const proposedMonthlyInstallment = Number((requestedAmount / requestedTenure).toFixed(2));
         if (product.product_code === "QH-001" && requestedAmount > eligibility.maximumAdditionalNormalLoan) {
             await connection.rollback();
@@ -968,6 +973,10 @@ router.post("/loans/applications/:applicationId/submit", authenticateMember, asy
             return res.status(409).json({ success: false, message: "Upload a combined salary-account statement file covering at least three months before submitting." });
         }
         const eligibility = await getMemberEligibility(connection, req.member.memberId);
+        if (!eligibility.retirementEligibility.canApplyForLoans) {
+            await connection.rollback();
+            return res.status(403).json({ success: false, message: eligibility.retirementEligibility.message || "New loans are unavailable within 18 months of your mandatory retirement date.", retirementEligibility: eligibility.retirementEligibility });
+        }
         const amount = Number(application.requested_amount);
         const installment = Number((amount / Number(application.requested_tenure_months)).toFixed(2));
         if (amount > eligibility.maximumAdditionalNormalLoan || installment > eligibility.availableMonthlyCapacity) {
@@ -1076,6 +1085,10 @@ router.post("/business/applications", authenticateMember, async (req, res) => {
         const sellingPriceCents = costCents + profitCents;
         const installmentCents = Math.floor(sellingPriceCents / tenure);
         const eligibility = await getMemberEligibility(connection, req.member.memberId);
+        if (!eligibility.retirementEligibility.canApplyForInternalBusiness) {
+            await connection.rollback();
+            return res.status(403).json({ success: false, message: eligibility.retirementEligibility.message || "Internal business requests are unavailable within 10 months of your mandatory retirement date.", retirementEligibility: eligibility.retirementEligibility });
+        }
         if (installmentCents / 100 > eligibility.availableMonthlyCapacity) {
             await connection.rollback();
             return res.status(400).json({ success: false, message: `Estimated installment exceeds your available monthly capacity of NGN ${eligibility.availableMonthlyCapacity.toFixed(2)}.` });
@@ -1182,7 +1195,10 @@ async function loadMemberReceipt(receiptId, memberId) {
         m.membership_no, CONCAT(m.first_name, ' ', m.last_name) AS member_name
         FROM receipts r JOIN payment_methods pm ON pm.payment_method_id = r.payment_method_id
         JOIN members m ON m.member_id = r.member_id
-        WHERE r.receipt_id = ? AND r.member_id = ? LIMIT 1`, [receiptId, memberId]);
+        WHERE r.receipt_id = ? AND (r.member_id = ? OR EXISTS (
+            SELECT 1 FROM member_profile_transfers pft
+            WHERE pft.retired_member_id = ? AND pft.former_member_id = r.member_id
+        )) LIMIT 1`, [receiptId, memberId, memberId]);
     if (!receipts.length) return null;
     const [rows] = await pool.query(`SELECT allocation_type, SUM(amount) AS amount
         FROM receipt_allocations WHERE receipt_id = ? GROUP BY allocation_type ORDER BY MIN(allocation_id)`, [receiptId]);
@@ -1195,8 +1211,10 @@ router.get("/transactions", authenticateMember, async (req, res) => {
     try {
         const [rows] = await pool.query(`SELECT receipt_id, receipt_no,
             DATE_FORMAT(receipt_date, '%Y-%m-%d') AS receipt_date, amount, purpose,
-            external_reference, status FROM receipts WHERE member_id = ?
-            ORDER BY receipt_date DESC, receipt_id DESC`, [req.member.memberId]);
+            external_reference, status FROM receipts r WHERE r.member_id = ? OR r.member_id IN (
+                SELECT former_member_id FROM member_profile_transfers WHERE retired_member_id = ?
+            )
+            ORDER BY receipt_date DESC, receipt_id DESC`, [req.member.memberId, req.member.memberId]);
         return res.json({ success: true, transactions: rows.map(row => ({
             receiptId: row.receipt_id, receiptNo: row.receipt_no, receiptDate: row.receipt_date,
             amount: Number(row.amount), purpose: row.purpose, externalReference: row.external_reference, status: row.status
@@ -1324,7 +1342,8 @@ router.get("/me", authenticateMember, async (req, res) => {
             SELECT ordinary_savings, target_savings, share_capital,
                    normal_loan_outstanding, compassion_loan_outstanding,
                    internal_business_outstanding, external_business_outstanding,
-                   other_member_asset, other_member_liability, effective_date
+                   other_member_asset, development_levy_arrears,
+                   other_member_liability, effective_date
             FROM member_opening_balances
             WHERE member_id = ? AND status IN ('draft', 'posted')
             LIMIT 1
@@ -1345,17 +1364,23 @@ router.get("/me", authenticateMember, async (req, res) => {
         ]) {
             opening[column] = Math.max(0, Number(opening[column] || 0) - Number(openingRepayments[type] || 0));
         }
+        opening.development_levy_arrears = Math.max(
+            0,
+            Number(opening.development_levy_arrears || 0) - Number(openingRepayments.development_levy_arrears || 0)
+        );
 
         const [receiptRows] = await pool.query(
             `
             SELECT receipt_id, receipt_no, DATE_FORMAT(receipt_date, '%Y-%m-%d') AS receipt_date,
                    amount, purpose, status
             FROM receipts
-            WHERE member_id = ?
+            WHERE member_id = ? OR member_id IN (
+                SELECT former_member_id FROM member_profile_transfers WHERE retired_member_id = ?
+            )
             ORDER BY receipt_date DESC, receipt_id DESC
             LIMIT 6
             `,
-            [memberId]
+            [memberId, memberId]
         );
 
         const member = members[0];
@@ -1406,6 +1431,7 @@ router.get("/me", authenticateMember, async (req, res) => {
                     internalBusinessOutstanding: Number(opening.internal_business_outstanding || 0),
                     externalBusinessOutstanding: Number(opening.external_business_outstanding || 0),
                     otherMemberAsset: Number(opening.other_member_asset || 0),
+                    developmentLevyArrears: Number(opening.development_levy_arrears || 0),
                     otherMemberLiability: Number(opening.other_member_liability || 0)
                 },
                 recentReceipts: receiptRows.map(row => ({

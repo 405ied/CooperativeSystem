@@ -1,3 +1,5 @@
+const { evaluateRetirementEligibility } = require("./retirementEligibility");
+
 async function getMemberEligibility(
     connection,
     memberId
@@ -15,6 +17,8 @@ async function getMemberEligibility(
             m.first_name,
             m.last_name,
             m.status,
+            m.date_of_birth,
+            m.first_appointment_date,
             m.rank_id,
             m.actual_monthly_salary,
             m.is_special_member,
@@ -54,6 +58,11 @@ async function getMemberEligibility(
 
     const member =
         memberRows[0];
+    const retirementEligibility = evaluateRetirementEligibility({
+        dateOfBirth: member.date_of_birth,
+        firstAppointmentDate: member.first_appointment_date,
+        isSpecialMember: Boolean(member.is_special_member)
+    });
 
     const monthlySalary =
     Number(
@@ -396,6 +405,8 @@ if (
 
         memberName:
             `${member.first_name} ${member.last_name}`,
+
+        retirementEligibility,
 
         salary: {
             isSpecialMember: Boolean(member.is_special_member),

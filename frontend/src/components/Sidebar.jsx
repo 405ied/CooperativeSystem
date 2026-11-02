@@ -5,6 +5,7 @@ function Sidebar({ mobileOpen = false, onNavigate = () => {} }) {
     try { user = JSON.parse(localStorage.getItem("user") || "{}"); } catch { user = {}; }
     const roles = user.roles || (user.role ? [user.role] : []);
     const isSuperAdmin = roles.includes("Super Administrator");
+    const canReviewMemberRequests = roles.some(role => ["Super Administrator", "Manager", "General Secretary", "Financial Secretary"].includes(role));
     const linkClass = ({ isActive }) =>
         isActive
             ? "sidebar-link active"
@@ -51,6 +52,11 @@ function Sidebar({ mobileOpen = false, onNavigate = () => {} }) {
                     <span>₦</span>
                     Collections
                 </NavLink>
+
+                {canReviewMemberRequests && <NavLink to="/member-requests" className={linkClass} onClick={onNavigate}>
+                    <span>↗</span>
+                    Member Requests
+                </NavLink>}
 
                 <NavLink
                     to="/loans"

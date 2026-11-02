@@ -29,6 +29,10 @@ function LoanEligibilityCard({ eligibility, loading }) {
             </div>
 
             <div className="loan-metric-list">
+                {eligibility.retirementEligibility && <>
+                    <div><span>Estimated mandatory retirement</span><strong>{eligibility.retirementEligibility.retirementDate || "Date details required"}</strong></div>
+                    {!eligibility.retirementEligibility.canApplyForLoans && <div className="form-alert error loan-field-full">{eligibility.retirementEligibility.message || "New loans are unavailable within 18 months of mandatory retirement."}</div>}
+                </>}
                 <div><span>{eligibility.salary?.isSpecialMember ? "DSI eligibility salary cap" : "Applicable monthly salary"}</span><strong>{money(eligibility.salary?.salaryUsedForEligibility)}</strong></div>
                 <div><span>{eligibility.salaryCapPercent}% deduction ceiling</span><strong>{money(eligibility.monthlyRepaymentCap)}</strong></div>
                 <div><span>Current loan deductions</span><strong>{money(eligibility.obligations?.loanMonthly)}</strong></div>

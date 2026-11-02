@@ -561,6 +561,11 @@ router.post(
                     memberId
                 );
 
+            if (!eligibility.retirementEligibility.canApplyForLoans) {
+                await connection.rollback();
+                return res.status(403).json({ success: false, message: eligibility.retirementEligibility.message || "New loans are unavailable within 18 months of the member's mandatory retirement date.", retirementEligibility: eligibility.retirementEligibility });
+            }
+
             const proposedMonthlyInstallment =
                 Number(
                     (
@@ -1069,6 +1074,11 @@ router.post(
                     connection,
                     application.member_id
                 );
+
+            if (!eligibility.retirementEligibility.canApplyForLoans) {
+                await connection.rollback();
+                return res.status(403).json({ success: false, message: eligibility.retirementEligibility.message || "This member is within 18 months of mandatory retirement and cannot receive a new loan.", retirementEligibility: eligibility.retirementEligibility });
+            }
 
             const proposedMonthlyInstallment =
                 Number(
@@ -1581,6 +1591,11 @@ router.post(
                     connection,
                     loan.member_id
                 );
+
+            if (!eligibility.retirementEligibility.canApplyForLoans) {
+                await connection.rollback();
+                return res.status(403).json({ success: false, message: eligibility.retirementEligibility.message || "This member is within 18 months of mandatory retirement and cannot receive a new loan.", retirementEligibility: eligibility.retirementEligibility });
+            }
 
             const [installmentRows] =
                 await connection.query(

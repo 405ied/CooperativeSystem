@@ -76,6 +76,7 @@ function MemberPortalDashboard() {
         const business = Number(portal?.internalBusiness?.outstanding || 0)
             + Number(opening.internalBusinessOutstanding || 0);
         const otherLiabilities = Number(opening.externalBusinessOutstanding || 0)
+            + Number(opening.developmentLevyArrears || 0)
             + Number(opening.otherMemberLiability || 0);
         result.otherAssets = Number(opening.otherMemberAsset || 0);
         result.liabilities = loans + business + otherLiabilities;
@@ -228,6 +229,7 @@ function MemberPortalDashboard() {
                         <button type="button" onClick={() => navigate("/member/business")}><span>Request a business</span><small>Submit and track cooperative goods</small></button>
                         <button type="button" onClick={() => navigate("/member/contribution")}><span>Set contribution sharing</span><small>Authorize your monthly allocation</small></button>
                         <button type="button" onClick={() => navigate("/member/transactions")}><span>My transactions</span><small>View allocations and download receipts</small></button>
+                        <button type="button" onClick={() => navigate("/member/requests")}><span>Savings and membership requests</span><small>Request seasonal savings or retirement/exit review</small></button>
                         <button type="button" onClick={() => navigate("/member/guarantees")}><span>Guarantee requests{pendingGuarantees ? ` (${pendingGuarantees} new)` : ""}</span><small>Accept or decline requests securely</small></button>
                         <button type="button" onClick={() => navigate("/member/security-pin")}><span>Transaction PIN</span><small>Set or change your authorization PIN</small></button>
                     </div>

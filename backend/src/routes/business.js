@@ -1,6 +1,7 @@
 const {
     getMemberEligibility
 } = require("../services/eligibility");
+const { evaluateRetirementEligibility } = require("../services/retirementEligibility");
 const express = require("express");
 const pool = require("../db");
 
@@ -471,7 +472,10 @@ router.post(
                         membership_no,
                         first_name,
                         last_name,
-                        status
+                        status,
+                        date_of_birth,
+                        first_appointment_date,
+                        is_special_member
                     FROM members
                     WHERE member_id = ?
                     LIMIT 1
@@ -500,6 +504,16 @@ router.post(
                     message:
                         "Only active cooperative members can use internal business financing."
                 });
+            }
+
+            const retirementEligibility = evaluateRetirementEligibility({
+                dateOfBirth: member.date_of_birth,
+                firstAppointmentDate: member.first_appointment_date,
+                isSpecialMember: Boolean(member.is_special_member)
+            });
+            if (!retirementEligibility.canApplyForInternalBusiness) {
+                await connection.rollback();
+                return res.status(403).json({ success: false, message: retirementEligibility.message || "Internal business requests are unavailable within 10 months of the member's mandatory retirement date.", retirementEligibility });
             }
 
             /*
@@ -888,6 +902,11 @@ router.post(
                     business.member_id
                 );
 
+            if (!eligibility.retirementEligibility.canApplyForInternalBusiness) {
+                await connection.rollback();
+                return res.status(403).json({ success: false, message: "Internal business cannot be approved within 10 months of the member's mandatory retirement date.", retirementEligibility: eligibility.retirementEligibility });
+            }
+
             const proposedMonthlyInstallment =
                 Number(
                     business.installment_amount
@@ -1177,6 +1196,11 @@ router.post(
                     connection,
                     business.member_id
                 );
+
+            if (!eligibility.retirementEligibility.canApplyForInternalBusiness) {
+                await connection.rollback();
+                return res.status(403).json({ success: false, message: "Internal business cannot be activated within 10 months of the member's mandatory retirement date.", retirementEligibility: eligibility.retirementEligibility });
+            }
 
             const installmentAmount =
                 Number(

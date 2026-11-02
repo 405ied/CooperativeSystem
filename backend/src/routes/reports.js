@@ -6036,7 +6036,8 @@ router.get(
                 SELECT effective_date, ordinary_savings, target_savings, share_capital,
                        normal_loan_outstanding, compassion_loan_outstanding,
                        internal_business_outstanding, external_business_outstanding,
-                       other_member_asset, other_member_liability, status
+                       other_member_asset, development_levy_arrears,
+                       other_member_liability, status
                 FROM member_opening_balances
                 WHERE member_id = ? AND status IN ('draft', 'posted')
                 LIMIT 1
@@ -6888,6 +6889,7 @@ router.get(
                 const openingInternalBusinessOutstanding = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.internal_business_outstanding || 0) - openingLiabilityPaidAsOf("internal_business", period.end_date)) : 0;
                 const openingExternalBusinessOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.external_business_outstanding || 0) : 0;
                 const openingOtherMemberLiability = openingBalanceApplies ? Number(uploadedOpeningBalance.other_member_liability || 0) : 0;
+                const openingDevelopmentLevyArrears = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.development_levy_arrears || 0) - openingLiabilityPaidAsOf("development_levy_arrears", period.end_date)) : 0;
 
 /*
                 |--------------------------------------------------------------------------
@@ -7180,6 +7182,9 @@ router.get(
                         otherMemberLiability:
                             Number(openingOtherMemberLiability.toFixed(2)),
 
+                        developmentLevyArrears:
+                            Number(openingDevelopmentLevyArrears.toFixed(2)),
+
                         developmentLevy:
                             Number(
                                 cumulativeDevelopmentLevyOutstanding
@@ -7194,6 +7199,7 @@ router.get(
                                     internalBusinessOutstanding + openingInternalBusinessOutstanding +
                                     openingExternalBusinessOutstanding +
                                     openingOtherMemberLiability +
+                                    openingDevelopmentLevyArrears +
                                     cumulativeDevelopmentLevyOutstanding
                                 ).toFixed(2)
                             )
@@ -7219,7 +7225,7 @@ router.get(
             const [currentOpeningRows] = await connection.query(`
                 SELECT normal_loan_outstanding, compassion_loan_outstanding,
                        internal_business_outstanding, external_business_outstanding,
-                       other_member_liability
+                       development_levy_arrears, other_member_liability
                 FROM member_opening_balances
                 WHERE member_id = ? AND status IN ('draft', 'posted')
                   AND effective_date <= CURRENT_DATE
@@ -7273,12 +7279,13 @@ router.get(
                 internalBusiness: Number((Number(currentBusinessRows[0]?.outstanding || 0) + Math.max(0, Number(currentOpening.internal_business_outstanding || 0) - openingLiabilityPaidAsOf("internal_business", reportDate))).toFixed(2)),
                 externalBusiness: Number(Number(currentOpening.external_business_outstanding || 0).toFixed(2)),
                 otherMemberLiability: Number(Number(currentOpening.other_member_liability || 0).toFixed(2)),
+                developmentLevyArrears: Math.max(0, Number(currentOpening.development_levy_arrears || 0) - openingLiabilityPaidAsOf("development_levy_arrears", reportDate)),
                 developmentLevy: Number(Number(currentLevyRows[0]?.outstanding || 0).toFixed(2))
             };
             endingObligations.total = Number((
                 endingObligations.normalLoan + endingObligations.compassionLoan +
                 endingObligations.internalBusiness + endingObligations.externalBusiness +
-                endingObligations.otherMemberLiability + endingObligations.developmentLevy
+                endingObligations.otherMemberLiability + endingObligations.developmentLevyArrears + endingObligations.developmentLevy
             ).toFixed(2));
 
 
@@ -7450,6 +7457,7 @@ router.get(
                         internalBusinessOutstanding: Number(uploadedOpeningBalance.internal_business_outstanding || 0),
                         externalBusinessOutstanding: Number(uploadedOpeningBalance.external_business_outstanding || 0),
                         otherMemberAsset: Number(uploadedOpeningBalance.other_member_asset || 0),
+                        developmentLevyArrears: Number(uploadedOpeningBalance.development_levy_arrears || 0),
                         otherMemberLiability: Number(uploadedOpeningBalance.other_member_liability || 0)
                     } : null,
 

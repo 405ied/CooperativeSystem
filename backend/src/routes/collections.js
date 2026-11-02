@@ -115,6 +115,7 @@ const postMemberPayment = async (req, res) => {
             const allocations = {
                 feasibilityLevy: 0,
                 developmentLevy: 0,
+                developmentLevyArrears: 0,
 
                 registrationFee: 0,
                 bylawFee: 0,
@@ -917,6 +918,47 @@ if (
         }
     });
 }
+
+            // Opening arrears are collected before this period's levies. The
+            // opening balance stores the historical total; repayments keep
+            // that amount from being charged again on later receipts.
+            const [openingArrearsRows] = await connection.query(`
+                SELECT opening_balance_id, development_levy_arrears
+                FROM member_opening_balances
+                WHERE member_id = ?
+                  AND status = 'posted'
+                  AND effective_date <= ?
+                  AND development_levy_arrears > 0
+                LIMIT 1
+                FOR UPDATE
+            `, [memberId, paymentDate]);
+            const openingArrears = openingArrearsRows[0];
+            if (openingArrears) {
+                const [arrearsPaidRows] = await connection.query(`
+                    SELECT COALESCE(SUM(amount), 0) AS amount_paid
+                    FROM member_opening_liability_repayments
+                    WHERE member_id = ?
+                      AND opening_balance_id = ?
+                      AND liability_type = 'development_levy_arrears'
+                      AND reversed_at IS NULL
+                      AND payment_date <= ?
+                `, [memberId, openingArrears.opening_balance_id, paymentDate]);
+                const arrearsOutstanding = Math.max(
+                    0,
+                    Number(openingArrears.development_levy_arrears || 0) - Number(arrearsPaidRows[0]?.amount_paid || 0)
+                );
+                const arrearsPaidNow = allocateAvailable(arrearsOutstanding);
+                if (arrearsPaidNow > 0) {
+                    await addReceiptAllocation({ allocationType: "development_levy", amount: arrearsPaidNow });
+                    await connection.query(`
+                        INSERT INTO member_opening_liability_repayments
+                            (opening_balance_id, member_id, receipt_id, liability_type, amount, payment_date)
+                        VALUES (?, ?, ?, 'development_levy_arrears', ?, ?)
+                    `, [openingArrears.opening_balance_id, memberId, receiptId, arrearsPaidNow, paymentDate]);
+                    await creditGl(gl["1130"], arrearsPaidNow, "Opening Development Levy arrears repayment");
+                    allocations.developmentLevyArrears = arrearsPaidNow;
+                }
+            }
 
             const [periodFeeRows] =
                 await connection.query(
@@ -5484,7 +5526,8 @@ router.get(
         "Super Administrator",
         "Manager",
         "Accountant",
-        "Cashier"
+        "Cashier",
+        "Financial Secretary"
     ),
     async (req, res) => {
 

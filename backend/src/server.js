@@ -70,6 +70,7 @@ const memberPortalRoutes = require("./routes/memberPortal");
 const openingBalanceRoutes = require("./routes/openingBalances");
 const passwordRecoveryRoutes = require("./routes/passwordRecovery");
 const adminSecurityRoutes = require("./routes/adminSecurity");
+const memberRequestRoutes = require("./routes/memberRequests");
 
 app.get("/", (req, res) => {
     res.json({
@@ -117,6 +118,7 @@ app.use("/api/member-portal", memberPortalRoutes);
 app.use("/api/opening-balances", openingBalanceRoutes);
 app.use("/api/password-recovery", passwordRecoveryRoutes);
 app.use("/api/admin-security", adminSecurityRoutes);
+app.use("/api/member-requests", memberRequestRoutes);
 
 const frontendDist = path.resolve(__dirname, "../../frontend/dist");
 if (fs.existsSync(frontendDist)) {

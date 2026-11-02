@@ -435,6 +435,23 @@ router.get(
                     `
                 );
 
+            const [openingDevelopmentRows] = await connection.query(`
+                SELECT
+                    COALESCE(SUM(mob.development_levy_arrears), 0) AS total_due,
+                    COALESCE(SUM(COALESCE(repayments.amount_paid, 0)), 0) AS total_paid,
+                    COALESCE(SUM(GREATEST(mob.development_levy_arrears - COALESCE(repayments.amount_paid, 0), 0)), 0) AS outstanding
+                FROM member_opening_balances mob
+                LEFT JOIN (
+                    SELECT member_id, SUM(amount) AS amount_paid
+                    FROM member_opening_liability_repayments
+                    WHERE liability_type = 'development_levy_arrears'
+                      AND reversed_at IS NULL AND payment_date <= CURRENT_DATE
+                    GROUP BY member_id
+                ) repayments ON repayments.member_id = mob.member_id
+                WHERE mob.status IN ('draft', 'posted')
+                  AND mob.effective_date <= CURRENT_DATE
+            `);
+
 
             const internalBusinessOutstanding = Number(businessRows[0]?.outstanding || 0)
                 + openingInternalBusinessOutstanding;
@@ -501,8 +518,11 @@ router.get(
                     Number(
                         developmentRows[0]
                             ?.outstanding || 0
-                    )
+                    ) + Number(openingDevelopmentRows[0]?.outstanding || 0)
             };
+
+            developmentLevy.due += Number(openingDevelopmentRows[0]?.total_due || 0);
+            developmentLevy.paid += Number(openingDevelopmentRows[0]?.total_paid || 0);
 
 
             /*

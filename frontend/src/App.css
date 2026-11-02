@@ -182,3 +182,11 @@
     border-right-color: var(--border);
   }
 }
+.request-snapshot {
+    max-width: 280px;
+    max-height: 140px;
+    overflow: auto;
+    white-space: pre-wrap;
+    font-size: 0.72rem;
+    line-height: 1.35;
+}

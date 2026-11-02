@@ -76,6 +76,7 @@ function MemberLoanApplications() {
     const validation = useMemo(() => {
         const amount = Number(form.amount || 0);
         const tenure = Number(form.tenureMonths || 0);
+        if (eligibility && !eligibility.retirementEligibility?.canApplyForLoans) return eligibility.retirementEligibility?.message || "New loans are unavailable within 18 months of mandatory retirement.";
         if (!amount || !tenure || !selectedProduct || !eligibility) return "";
         if (selectedProduct.maxAmount !== null && amount > selectedProduct.maxAmount) {
             return `The maximum currently available for this product is ${money(selectedProduct.maxAmount)}.`;
@@ -218,6 +219,7 @@ function MemberLoanApplications() {
                             <div><dt>Monthly capacity available</dt><dd>{money(eligibility.availableMonthlyCapacity)}</dd></div>
                             <div><dt>Existing loan obligation</dt><dd>{money(eligibility.obligations.loanMonthly)}</dd></div>
                             <div><dt>Business obligation</dt><dd>{money(eligibility.obligations.internalBusinessMonthly)}</dd></div>
+                            <div><dt>Estimated mandatory retirement</dt><dd>{eligibility.retirementEligibility?.retirementDate || "Date details required"}</dd></div>
                         </dl>}
                         <p className="member-rule-note">Final approval remains subject to cooperative review and salary-account compliance where required.</p>
                     </aside>
