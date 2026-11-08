@@ -1953,3 +1953,7 @@
     .member-update-list > button { grid-template-columns: auto 1fr; }
     .member-update-date { grid-column: 2; }
 }
+
+.members-sort-control { display: flex; align-items: center; gap: 8px; color: #42564b; font-size: 0.9rem; }
+.members-sort-control select { max-width: 100%; padding: 10px 12px; border: 1px solid #d7e2db; border-radius: 8px; background: #fff; color: #213d2e; font: inherit; }
+@media (max-width: 680px) { .members-sort-control { width: 100%; flex-wrap: wrap; } .members-sort-control select { flex: 1; min-width: 0; } }

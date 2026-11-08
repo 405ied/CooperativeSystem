@@ -28,6 +28,21 @@ router.get("/members/:memberId", authenticateToken, controlRoles, async (req, re
             adjustmentSchemaReady = false;
         }
     }
+    if (rows[0]) {
+        const [corrections] = await pool.query(`
+            SELECT a.audit_id, a.before_data, a.after_data, a.created_at, u.username AS adjusted_by_name
+            FROM audit_logs a LEFT JOIN users u ON u.user_id = a.user_id
+            WHERE a.entity_type = 'member_opening_balance' AND a.entity_id = ? AND a.action = 'correct_share_capital'
+            ORDER BY a.audit_id DESC`, [rows[0].opening_balance_id]);
+        const shareCorrections = corrections.map(item => {
+            const before = typeof item.before_data === "string" ? JSON.parse(item.before_data) : item.before_data;
+            const after = typeof item.after_data === "string" ? JSON.parse(item.after_data) : item.after_data;
+            return { ...item, adjustment_id: `audit-${item.audit_id}`, adjustment_type: "share_capital_correction",
+                from_field: "share_capital", to_field: "share_capital", amount: Number(before.shareCapital) - Number(after.shareCapital),
+                reason: after.reason, previousShareCapital: Number(before.shareCapital), correctedShareCapital: Number(after.shareCapital) };
+        });
+        adjustments = [...shareCorrections, ...adjustments].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    }
     const current = await shareBalance(pool, Number(req.params.memberId));
     res.json({ success: true, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady,
         shareCapitalBalance: Number(current) / 100,

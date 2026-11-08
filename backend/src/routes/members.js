@@ -11,6 +11,7 @@ const {
     requireRole
 } = require("../middleware/auth");
 
+const { memberOrderBy } = require("../services/memberSorting");
 const router = express.Router();
 const memberImportUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 const MEMBER_IMPORT_COLUMNS = [
@@ -95,6 +96,8 @@ router.get(
     authenticateToken,
     async (req, res) => {
         try {
+            const orderBy = memberOrderBy(req.query.sort);
+            if (!orderBy) return res.status(400).json({ success: false, message: "Choose a valid member sort order." });
             const [members] = await pool.query(`
                 SELECT
                     m.member_id,
@@ -111,7 +114,7 @@ router.get(
                 FROM members m
                 LEFT JOIN branches b
                     ON b.branch_id = m.branch_id
-                ORDER BY m.member_id DESC
+                ORDER BY ${orderBy}
             `);
 
             return res.json({

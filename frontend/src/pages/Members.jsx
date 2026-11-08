@@ -10,6 +10,7 @@ import {
 
 import api from "../api/api";
 import DashboardLayout from "../layouts/DashboardLayout";
+import { MEMBER_SORT_OPTIONS, sortMembers } from "../utils/memberSorting.mjs";
 
 
 function Members() {
@@ -19,6 +20,14 @@ function Members() {
 
     const navigate =
         useNavigate();
+
+    const [sortOrder, setSortOrder] = useState(() => {
+        try {
+            const saved = localStorage.getItem("memberListSort");
+            return MEMBER_SORT_OPTIONS.some(([value]) => value === saved) ? saved : "membership_asc";
+        } catch { return "membership_asc"; }
+    });
+    useEffect(() => { try { localStorage.setItem("memberListSort", sortOrder); } catch { /* Sorting still works when storage is unavailable. */ } }, [sortOrder]);
 
     const [members, setMembers] =
         useState([]);
@@ -143,6 +152,8 @@ function Members() {
     );
 
 
+    const sortedMembers = useMemo(() => sortMembers(members, sortOrder), [members, sortOrder]);
+
     const filteredMembers =
         useMemo(
             () => {
@@ -154,11 +165,11 @@ function Members() {
 
 
                 if (!term) {
-                    return members;
+                    return sortedMembers;
                 }
 
 
-                return members.filter(
+                return sortedMembers.filter(
                     (member) => {
 
                         const text =
@@ -194,7 +205,7 @@ function Members() {
 
             },
             [
-                members,
+                sortedMembers,
                 search,
             ]
         );
@@ -315,6 +326,12 @@ function Members() {
                         <button type="submit" className="primary-button">Search</button>
                         {(search || searchInput) && <button type="button" className="table-action-button" onClick={() => { setSearchInput(""); setSearch(""); }}>Clear</button>}
                     </form>
+                    <label className="members-sort-control">
+                        <span>Sort members</span>
+                        <select aria-label="Sort members" value={sortOrder} onChange={event => setSortOrder(event.target.value)}>
+                            {MEMBER_SORT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        </select>
+                    </label>
 
 
                     <button
