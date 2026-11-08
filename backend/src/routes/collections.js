@@ -1,4 +1,4 @@
-const {lockDepositPeriod} = require("../services/pendingDepositControls");
+const {lockDepositPeriod,periodDeadlineSql} = require("../services/pendingDepositControls");
 const { postLedgerEntries, lockMembers, shareBalance } = require("../services/shareCapital");
 const express = require("express");
 const multer = require("multer");
@@ -3549,7 +3549,7 @@ router.post("/scheduled-payments/upload", authenticateToken,
             const connection = await pool.getConnection();
             try {
                 await connection.beginTransaction();
-                await lockDepositPeriod(connection,paymentDate);
+                const allocationPeriod = await lockDepositPeriod(connection,paymentDate);
                 for (const row of rows) {
                     const preview = row.preview;
                     if (row.pendingDepositId) {
@@ -3557,21 +3557,21 @@ router.post("/scheduled-payments/upload", authenticateToken,
                             UPDATE pending_member_deposits
                             SET bank_account_id = ?, amount = ?, protected_amount = ?,
                                 distributable_amount = ?, compulsory_allocations = ?,
-                                allocation_due_at = DATE_ADD(NOW(), INTERVAL 72 HOUR),
+                                allocation_due_at = ?,
                                 confirmed_by = ?
                             WHERE pending_deposit_id = ? AND status = 'awaiting_member'
                         `, [bankAccountId, row.amount, preview.protectedAmount, preview.distributableAmount,
-                            JSON.stringify(preview.allocations), req.user.userId, row.pendingDepositId]);
+                            JSON.stringify(preview.allocations), allocationPeriod.allocation_deadline, req.user.userId, row.pendingDepositId]);
                     } else {
                         await connection.query(`
                             INSERT INTO pending_member_deposits
                                 (member_id, payment_method_id, bank_account_id, payment_date, amount,
                                  protected_amount, distributable_amount, compulsory_allocations,
                                  external_reference, allocation_due_at, confirmed_by)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 72 HOUR), ?)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         `, [row.member.member_id, methodRows[0].payment_method_id, bankAccountId, paymentDate, row.amount,
                             preview.protectedAmount, preview.distributableAmount, JSON.stringify(preview.allocations),
-                            row.externalReference, req.user.userId]);
+                            row.externalReference, allocationPeriod.allocation_deadline, req.user.userId]);
                     }
                 }
                 await connection.commit();
@@ -3895,20 +3895,13 @@ router.get(
     }
 );
 
-router.post(
-    "/:receiptId/reverse",
-    authenticateToken,
-    requireRole(
-        "Super Administrator",
-        "Financial Secretary"
-    ),
-    async (req, res) => {
+const reverseReceipt = async (req, res, execution = {}) => {
 
         const connection =
-            await pool.getConnection();
+            execution.connection || await pool.getConnection();
 
         try {
-            await connection.beginTransaction();
+            if (!execution.connection) await connection.beginTransaction();
 
             const receiptId =
                 Number(req.params.receiptId);
@@ -5067,16 +5060,8 @@ router.post(
             |--------------------------------------------------------------------------
             */
 
-            await connection.query(
-                `
-                UPDATE journal_entries
-
-                SET status = 'reversed'
-
-                WHERE journal_id = ?
-                `,
-                [receipt.journal_id]
-            );
+            // Both journal events stay posted: the linked reversal offsets the original.
+            // Excluding the original from posted-only reports would count the reversal twice.
 
 
             /*
@@ -5108,16 +5093,16 @@ router.post(
 
             // Return a reversed two-stage deposit to the member for a fresh allocation.
             await connection.query(`
-                UPDATE pending_member_deposits
-                SET status = 'awaiting_member',
+                UPDATE pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date
+                SET pd.status = 'awaiting_member',
                     loan_payment = 0.00, business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
-                    member_authorized_at = NULL, posted_at = NULL
-                WHERE receipt_id = ? AND status = 'posted'
+                    member_authorized_at = NULL, posted_at = NULL, allocation_due_at = ${periodDeadlineSql('cp.end_date')}
+                WHERE pd.receipt_id = ? AND pd.status = 'posted'
             `, [receiptId]);
 
 
-            await connection.commit();
+            if (!execution.connection) await connection.commit();
 
 
             return res.json({
@@ -5174,10 +5159,10 @@ router.post(
 
         } finally {
 
-            connection.release();
+            if (!execution.connection) connection.release();
         }
-    }
-);
+    };
+router.post("/:receiptId/reverse", authenticateToken, requireRole("Super Administrator", "Financial Secretary"), reverseReceipt);
 router.post("/receipts/:receiptId/reopen-allocation", authenticateToken,
     requireRole("Super Administrator", "Financial Secretary"), async (req, res) => {
         const connection = await pool.getConnection();
@@ -5212,14 +5197,14 @@ router.post("/receipts/:receiptId/reopen-allocation", authenticateToken,
                 await connection.rollback();
                 return res.status(409).json({ success: false, message: "The linked deposit is not in a state that can be reopened." });
             }
-            await lockDepositPeriod(connection,linkedDeposit.payment_date);
+            const allocationPeriod = await lockDepositPeriod(connection,linkedDeposit.payment_date);
             await connection.query(`
                 UPDATE pending_member_deposits
                 SET status = 'awaiting_member', loan_payment = 0.00, business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
-                    member_authorized_at = NULL, posted_at = NULL, allocation_due_at = DATE_ADD(NOW(), INTERVAL 72 HOUR)
+                    member_authorized_at = NULL, posted_at = NULL, allocation_due_at = ?
                 WHERE pending_deposit_id = ?
-            `, [linkedDeposit.pending_deposit_id]);
+            `, [allocationPeriod.allocation_deadline,linkedDeposit.pending_deposit_id]);
             await connection.commit();
             return res.json({ success: true, message: "The reversed deposit is now available to the member for reallocation." });
         } catch (error) {
@@ -5258,15 +5243,15 @@ router.post("/pending-deposits", authenticateToken,
         let result;
         try {
             await connection.beginTransaction();
-            await lockDepositPeriod(connection,paymentDate);
+            const allocationPeriod = await lockDepositPeriod(connection,paymentDate);
             const [inserted] = await connection.query(`INSERT INTO pending_member_deposits
             (member_id, payment_method_id, bank_account_id, payment_date, amount,
              protected_amount, distributable_amount, compulsory_allocations,
              external_reference, allocation_due_at, confirmed_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 72 HOUR), ?)`,
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [memberId, paymentMethodId, bankAccountId, paymentDate, amount,
             preview.protectedAmount, preview.distributableAmount, JSON.stringify(preview.allocations),
-            String(req.body.externalReference || "").trim() || null, req.user.userId]);
+            String(req.body.externalReference || "").trim() || null, allocationPeriod.allocation_deadline, req.user.userId]);
             result = inserted;
             await connection.commit();
         } catch(error) { await connection.rollback(); throw error; }
@@ -5281,13 +5266,14 @@ router.post("/pending-deposits", authenticateToken,
 router.get("/pending-deposits", authenticateToken,
     requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
     try {
-        const [rows] = await pool.query(`SELECT pd.*, UNIX_TIMESTAMP(DATE_SUB(pd.allocation_due_at,INTERVAL 24 HOUR))*1000 AS automatic_at_ms,
-            NOW()>=DATE_SUB(pd.allocation_due_at,INTERVAL 24 HOUR) AS automatic_eligible,
+        const [rows] = await pool.query(`SELECT pd.*, UNIX_TIMESTAMP(DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR))*1000 AS automatic_at_ms,
+            UNIX_TIMESTAMP(${periodDeadlineSql('cp.end_date')})*1000 AS period_deadline_ms,
+            NOW()>=DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR) AS automatic_eligible,
             (SELECT MAX(a.created_at) FROM audit_logs a WHERE a.entity_type='pending_member_deposit' AND a.entity_id=pd.pending_deposit_id AND a.action='auto_allocate_failed') AS last_auto_failure,
             m.membership_no,
             CONCAT(m.first_name, ' ', m.last_name) AS member_name, pm.name AS payment_method,
             pm.code AS payment_method_code
-            FROM pending_member_deposits pd JOIN members m ON m.member_id = pd.member_id
+            FROM pending_member_deposits pd LEFT JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date JOIN members m ON m.member_id = pd.member_id
             JOIN payment_methods pm ON pm.payment_method_id = pd.payment_method_id
             WHERE pd.status IN ('awaiting_member', 'ready_to_post', 'processing')
             ORDER BY pd.confirmed_at DESC`);
@@ -5301,7 +5287,7 @@ router.get("/pending-deposits", authenticateToken,
             externalReference: row.external_reference,
             loanPayment: Number(row.loan_payment), businessPayment: Number(row.business_payment),
             targetSavings: Number(row.target_savings), ordinarySavings: Number(row.ordinary_savings),
-            status: row.status, allocationDueAt: row.allocation_due_at, automaticAllocationAt: new Date(Number(row.automatic_at_ms)).toISOString(), automaticEligible: Boolean(row.automatic_eligible), automaticReviewRequired: Boolean(row.last_auto_failure)
+            status: row.status, allocationDueAt: new Date(Number(row.period_deadline_ms)).toISOString(), automaticAllocationAt: new Date(Number(row.automatic_at_ms)).toISOString(), automaticEligible: Boolean(row.automatic_eligible), automaticReviewRequired: Boolean(row.last_auto_failure)
         })) });
     } catch (error) {
         return res.status(500).json({ success: false, message: "Unable to load pending deposits." });
@@ -5537,4 +5523,5 @@ router.get(
     }
 );
 router.postMemberPayment = postMemberPayment;
+router.reverseReceipt = reverseReceipt;
 module.exports = router;

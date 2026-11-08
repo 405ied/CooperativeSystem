@@ -10,7 +10,7 @@ const schema='coop_auto_test_'+crypto.randomBytes(8).toString('hex');let pool,cr
 const config=appPool.pool.config.connectionConfig;
 async function reset({status='awaiting_member',dueHours=12,authorized=false,loan='600',business='400'}={}){
  await Promise.all(['audit_logs','receipt_allocations','journal_line_items','receipts','pending_member_deposits','member_opening_liability_repayments','member_opening_balances','financing_installments','business_installments'].map(table=>pool.query('DELETE FROM '+table)));
- await pool.query("UPDATE cooperative_periods SET status='open'");
+ await pool.query("UPDATE cooperative_periods SET status='open',end_date=DATE_ADD(CURDATE(),INTERVAL ? DAY)",[dueHours>=24?3:1]);
  await pool.query(`INSERT INTO pending_member_deposits (pending_deposit_id,member_id,payment_method_id,payment_date,amount,status,allocation_due_at,member_authorized_at)
  VALUES(1,1,1,CURDATE(),100,?,DATE_ADD(NOW(),INTERVAL ? HOUR),${authorized?'NOW()':'NULL'})`,[status,dueHours]);
  if(Number(loan))await pool.query("INSERT INTO financing_installments VALUES(1,1,?,0,'pending')",[loan]);

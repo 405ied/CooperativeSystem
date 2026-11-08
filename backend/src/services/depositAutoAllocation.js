@@ -1,6 +1,6 @@
 const {kobo, naira, lockMembers} = require('./shareCapital');
-const {lockDepositPeriod} = require('./pendingDepositControls');
-const POLICY = Object.freeze({version:1, hoursBeforeClose:24, split:'proportional_outstanding', surplus:'ordinary_savings_after_debts_cleared'});
+const {lockDepositPeriod,periodDeadlineSql} = require('./pendingDepositControls');
+const POLICY = Object.freeze({version:2, deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, split:'proportional_outstanding', surplus:'ordinary_savings_after_debts_cleared'});
 function allocateDebtFirst(available, loan, business) {
     const total = loan + business;
     const applied = available < total ? available : total;
@@ -52,10 +52,10 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
         const [owners]=await connection.query("SELECT member_id,DATE_FORMAT(payment_date,'%Y-%m-%d') AS payment_date FROM pending_member_deposits WHERE pending_deposit_id=?",[id]);
         if(!owners.length){await connection.rollback();return {skipped:true,reason:'not_found'};}
         await lockMembers(connection,[owners[0].member_id]);
-        await lockDepositPeriod(connection,owners[0].payment_date);
+        const allocationPeriod=await lockDepositPeriod(connection,owners[0].payment_date);
         const [rows]=await connection.query(`SELECT pd.*,DATE_FORMAT(payment_date,'%Y-%m-%d') AS normalized_payment_date,
-            NOW()>=DATE_SUB(allocation_due_at,INTERVAL 24 HOUR) AS fallback_due
-            FROM pending_member_deposits pd WHERE pending_deposit_id=? FOR UPDATE`,[id]);
+            NOW()>=DATE_SUB(?,INTERVAL 24 HOUR) AS fallback_due
+            FROM pending_member_deposits pd WHERE pending_deposit_id=? FOR UPDATE`,[allocationPeriod.allocation_deadline,id]);
         const deposit=rows[0];
         if(deposit.status!==(automatic?'awaiting_member':'ready_to_post') ||
             (automatic && (!Number(deposit.fallback_due)||deposit.member_authorized_at))) {
@@ -108,13 +108,13 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
     }catch(error){await connection.rollback();throw error;}finally{connection.release();}
 }
 async function runAutomaticBatch({pool,postPayment,dryRun=false,limit=2}) {
-    const [rows]=await pool.query(`SELECT pending_deposit_id FROM pending_member_deposits
-        WHERE status='awaiting_member' AND member_authorized_at IS NULL
-          AND NOW()>=DATE_SUB(allocation_due_at,INTERVAL 24 HOUR)
+    const [rows]=await pool.query(`SELECT pd.pending_deposit_id FROM pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date
+        WHERE pd.status='awaiting_member' AND pd.member_authorized_at IS NULL
+          AND NOW()>=DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR)
           AND NOT EXISTS (SELECT 1 FROM audit_logs a WHERE a.entity_type='pending_member_deposit'
-            AND a.entity_id=pending_member_deposits.pending_deposit_id AND a.action='auto_allocate_failed'
+            AND a.entity_id=pd.pending_deposit_id AND a.action='auto_allocate_failed'
             AND a.created_at>DATE_SUB(NOW(),INTERVAL 15 MINUTE))
-        ORDER BY allocation_due_at,pending_deposit_id LIMIT ?`,[limit]);
+        ORDER BY cp.end_date,pd.pending_deposit_id LIMIT ?`,[limit]);
     const results=[];
     for(const row of rows){
         try{results.push(await finalizePendingDeposit({pool,id:row.pending_deposit_id,postPayment,automatic:true,dryRun}));}
@@ -124,8 +124,8 @@ async function runAutomaticBatch({pool,postPayment,dryRun=false,limit=2}) {
                 VALUES (1,'auto_allocate_failed','pending_member_deposit',?,?)`,[row.pending_deposit_id,JSON.stringify({code:error.code||'POSTING_FAILED',requiresReview:true})]);
         }
     }
-    const [[pending]]=await pool.query(`SELECT COUNT(*) AS count FROM pending_member_deposits
-        WHERE status='awaiting_member' AND member_authorized_at IS NULL AND NOW()>=DATE_SUB(allocation_due_at,INTERVAL 24 HOUR)`);
+    const [[pending]]=await pool.query(`SELECT COUNT(*) AS count FROM pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date
+        WHERE pd.status='awaiting_member' AND pd.member_authorized_at IS NULL AND NOW()>=DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR)`);
     return {success:true,policy:POLICY,posted:results.filter(x=>x.success).length,failed:results.filter(x=>x.failed).length,
         remaining:Number(pending.count),results};
 }
