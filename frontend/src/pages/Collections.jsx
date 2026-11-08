@@ -105,14 +105,6 @@ function Collections() {
 
             try {
 
-                // Refresh saved, unapproved schedule previews so the list never
-                // continues to show compulsory amounts from an older rule set.
-                try {
-                    await api.post("/collections/scheduled-payments/recalculate");
-                } catch (recalculationError) {
-                    console.warn("Scheduled deposit recalculation unavailable:", recalculationError);
-                }
-
                 const [
                     memberResponse,
                     optionsResponse,
