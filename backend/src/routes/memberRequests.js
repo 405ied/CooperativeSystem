@@ -1,3 +1,4 @@
+const { postLedgerEntries, validateOpeningShares } = require("../services/shareCapital");
 const express = require("express");
 const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
@@ -365,10 +366,7 @@ router.post("/withdrawals/:requestId/pay", authenticateToken, requireRole("Super
             VALUES (?, ?, ?, ?, ?, 0.00), (?, ?, ?, ?, 0.00, ?)`,
         [journal.insertId, glRows[0].account_id, request.member_id, "Iléya/Ramadan savings withdrawal", amount,
             journal.insertId, bankRows[0].coa_account_id, request.member_id, `Bank payout ${paymentReference}`, amount]);
-        await connection.query(`INSERT INTO member_ledger_entries
-            (member_account_id, transaction_date, value_date, direction, amount, reference_no, source_type, source_id, narration)
-            VALUES (?, NOW(), ?, 'debit', ?, ?, 'seasonal_savings_withdrawal', ?, ?)`,
-        [accountRows[0].member_account_id, paymentDate, amount, reference, requestId, `${request.event_type} savings withdrawal`]);
+        await postLedgerEntries(connection, [{accountId: accountRows[0].member_account_id, valueDate: paymentDate, direction: "debit", amount, reference, sourceType: "seasonal_savings_withdrawal", sourceId: requestId, narration: `${request.event_type} savings withdrawal`}]);
         await connection.query("CALL sp_post_journal(?, ?)", [journal.insertId, req.user.userId]);
         await connection.query(`UPDATE member_savings_withdrawal_requests
             SET status = 'paid', payment_date = ?, payment_reference = ?, bank_account_id = ?,
@@ -379,6 +377,7 @@ router.post("/withdrawals/:requestId/pay", authenticateToken, requireRole("Super
         return res.json({ success: true, message: "Iléya/Ramadan savings withdrawal paid and recorded.", amount, journalId: journal.insertId });
     } catch (error) {
         await connection.rollback();
+        if (error.status) return res.status(error.status).json({ success: false, message: error.message, code: error.code });
         return res.status(500).json({ success: false, message: error.message || "Unable to process the withdrawal." });
     } finally { connection.release(); }
 });
@@ -515,12 +514,10 @@ router.post("/exit-requests/:requestId/convert-retirement", authenticateToken, r
             if (!destination) throw new Error(`No retired-member account is configured for ${account.code}.`);
             const positive = Number(account.balance) >= 0;
             const reference = `RPF-${requestId}-${account.code}`.slice(0, 60);
-            await connection.query(`INSERT INTO member_ledger_entries
-                (member_account_id, transaction_date, value_date, direction, amount, reference_no, source_type, source_id, narration)
-                VALUES (?, NOW(), CURDATE(), ?, ?, ?, 'member_profile_transfer', ?, ?),
-                       (?, NOW(), CURDATE(), ?, ?, ?, 'member_profile_transfer', ?, ?)` ,
-            [account.member_account_id, positive ? "debit" : "credit", amount, reference, transferId, `Transfer to retired profile ${confirmation}`,
-                destination, positive ? "credit" : "debit", amount, reference, transferId, `Transferred from former profile ${source.membership_no}`]);
+            await postLedgerEntries(connection, [
+                {accountId: account.member_account_id, direction: positive ? "debit" : "credit", amount, reference, sourceType: "member_profile_transfer", sourceId: transferId, narration: `Transfer to retired profile ${confirmation}`},
+                {accountId: destination, direction: positive ? "credit" : "debit", amount, reference, sourceType: "member_profile_transfer", sourceId: transferId, narration: `Transferred from former profile ${source.membership_no}`}
+            ]);
             await connection.query("UPDATE member_accounts SET status = 'closed', closed_date = CURDATE() WHERE member_account_id = ?", [account.member_account_id]);
         }
         const [requiredAccounts] = await connection.query(`SELECT account_type_id, code FROM member_account_types WHERE is_active = TRUE AND code IN ('ORD_SAV', 'TGT_SAV', 'SHARES')`);
@@ -534,6 +531,8 @@ router.post("/exit-requests/:requestId/convert-retirement", authenticateToken, r
         await connection.query(`UPDATE member_monthly_levies SET member_id = ? WHERE member_id = ? AND development_levy_paid < development_levy_due`, [retiredMemberId, source.member_id]);
         await connection.query(`UPDATE member_period_fees SET member_id = ? WHERE member_id = ? AND feasibility_fee_paid < feasibility_fee_due`, [retiredMemberId, source.member_id]);
         await connection.query(`UPDATE member_onboarding_charges SET member_id = ? WHERE member_id = ? AND amount_paid < amount_due`, [retiredMemberId, source.member_id]);
+        const [openingRows] = await connection.query("SELECT share_capital,status FROM member_opening_balances WHERE member_id = ? FOR UPDATE", [source.member_id]);
+        if (openingRows[0]?.status === "draft") await validateOpeningShares(connection, retiredMemberId, openingRows[0].share_capital);
         await connection.query(`UPDATE member_opening_balances SET member_id = ? WHERE member_id = ?`, [retiredMemberId, source.member_id]);
         await connection.query(`UPDATE member_opening_liability_repayments SET member_id = ? WHERE member_id = ?`, [retiredMemberId, source.member_id]);
         await connection.query(`UPDATE member_contribution_instructions SET member_id = ? WHERE member_id = ?`, [retiredMemberId, source.member_id]);
@@ -555,6 +554,7 @@ router.post("/exit-requests/:requestId/convert-retirement", authenticateToken, r
         return res.json({ success: true, retiredMemberId, membershipNo: confirmation, message: "Special retired-member profile created. Savings and shares were transferred by ledger entries, open obligations and portal access were linked to the new profile, and the former profile remains archived." });
     } catch (error) {
         await connection.rollback();
+        if (error.status) return res.status(error.status).json({ success: false, message: error.message, code: error.code });
         if (error.code === "ER_DUP_ENTRY") return res.status(409).json({ success: false, message: "The retired-member number or contact information is already in use. No transfer was completed." });
         return res.status(500).json({ success: false, message: error.message || "Unable to complete the retired-member transfer." });
     } finally { connection.release(); }

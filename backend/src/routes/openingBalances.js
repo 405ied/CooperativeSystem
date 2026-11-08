@@ -3,6 +3,8 @@ const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
 const router = express.Router();
 const controlRoles = requireRole("Super Administrator", "Financial Secretary");
+const { kobo, naira, lockMembers, shareBalance, validateOpeningShares, postLedgerEntries } = require("../services/shareCapital");
+const SHARE_CAPITAL_MAX = 20000;
 const amountFields = ["ordinarySavings", "targetSavings", "shareCapital", "normalLoanOutstanding", "compassionLoanOutstanding", "internalBusinessOutstanding", "externalBusinessOutstanding", "otherMemberAsset", "developmentLevyArrears", "otherMemberLiability"];
 const columns = { ordinarySavings: "ordinary_savings", targetSavings: "target_savings", shareCapital: "share_capital", normalLoanOutstanding: "normal_loan_outstanding", compassionLoanOutstanding: "compassion_loan_outstanding", internalBusinessOutstanding: "internal_business_outstanding", externalBusinessOutstanding: "external_business_outstanding", otherMemberAsset: "other_member_asset", developmentLevyArrears: "development_levy_arrears", otherMemberLiability: "other_member_liability" };
 const dateValue = (value) => value instanceof Date ? value.toISOString().slice(0, 10) : String(value || "").slice(0, 10);
@@ -26,25 +28,41 @@ router.get("/members/:memberId", authenticateToken, controlRoles, async (req, re
             adjustmentSchemaReady = false;
         }
     }
-    res.json({ success: true, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady });
+    const current = await shareBalance(pool, Number(req.params.memberId));
+    res.json({ success: true, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady,
+        shareCapitalBalance: Number(current) / 100,
+        shareCapitalAvailable: Math.max(0, 20000 - Number(current) / 100) });
 });
 
 router.put("/members/:memberId", authenticateToken, controlRoles, async (req, res) => {
+    const connection = await pool.getConnection();
     try {
         const memberId = Number(req.params.memberId);
-        const values = Object.fromEntries(amountFields.map((key) => [key, Number(req.body[key] || 0)]));
-        if (!memberId || amountFields.some((key) => !Number.isFinite(values[key]) || values[key] < 0)) return res.status(400).json({ success: false, message: "Opening balances must be valid amounts of zero or greater." });
+        const values = Object.fromEntries(amountFields.map((key) => [key, naira(kobo(req.body[key] === "" || req.body[key] == null ? "0" : req.body[key]))]));
+        if (!memberId || amountFields.some((key) => !Number.isFinite(Number(values[key])) || Number(values[key]) < 0)) return res.status(400).json({ success: false, message: "Opening balances must be valid amounts of zero or greater." });
+        if (values.shareCapital > SHARE_CAPITAL_MAX) {
+            return res.status(400).json({ success: false, message: `Shares and capital cannot exceed ₦${SHARE_CAPITAL_MAX.toLocaleString()} per member.` });
+        }
         const effectiveDate = String(req.body.effectiveDate || "").trim();
         const sourceReference = String(req.body.sourceReference || "").trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate) || !sourceReference) return res.status(400).json({ success: false, message: "Effective date and source reference are required." });
-        const [existing] = await pool.query("SELECT status FROM member_opening_balances WHERE member_id = ?", [memberId]);
-        if (existing[0] && existing[0].status !== "draft") return res.status(409).json({ success: false, message: "Posted opening balances cannot be overwritten." });
-        await pool.query(`INSERT INTO member_opening_balances
+        await connection.beginTransaction();
+        await lockMembers(connection, [memberId]);
+        const [existing] = await connection.query("SELECT * FROM member_opening_balances WHERE member_id = ? FOR UPDATE", [memberId]);
+        if (existing[0] && existing[0].status !== "draft") { await connection.rollback(); return res.status(409).json({ success: false, message: "Posted opening balances cannot be overwritten." }); }
+        await validateOpeningShares(connection, memberId, values.shareCapital);
+        await connection.query(`INSERT INTO member_opening_balances
             (member_id,effective_date,ordinary_savings,target_savings,share_capital,normal_loan_outstanding,compassion_loan_outstanding,internal_business_outstanding,external_business_outstanding,other_member_asset,development_levy_arrears,other_member_liability,source_reference,notes,created_by,updated_by)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE effective_date=VALUES(effective_date),ordinary_savings=VALUES(ordinary_savings),target_savings=VALUES(target_savings),share_capital=VALUES(share_capital),normal_loan_outstanding=VALUES(normal_loan_outstanding),compassion_loan_outstanding=VALUES(compassion_loan_outstanding),internal_business_outstanding=VALUES(internal_business_outstanding),external_business_outstanding=VALUES(external_business_outstanding),other_member_asset=VALUES(other_member_asset),development_levy_arrears=VALUES(development_levy_arrears),other_member_liability=VALUES(other_member_liability),source_reference=VALUES(source_reference),notes=VALUES(notes),updated_by=VALUES(updated_by)`,
         [memberId,effectiveDate,...amountFields.map((key)=>values[key]),sourceReference,String(req.body.notes||"").trim()||null,req.user.userId,req.user.userId]);
+        const [saved] = await connection.query("SELECT * FROM member_opening_balances WHERE member_id = ?", [memberId]);
+        await connection.query(`INSERT INTO audit_logs (user_id,action,entity_type,entity_id,before_data,after_data)
+            VALUES (?,'save_draft','member_opening_balance',?,?,?)`,
+            [req.user.userId, saved[0].opening_balance_id, JSON.stringify(existing[0] || null), JSON.stringify(saved[0])]);
+        await connection.commit();
         res.json({ success: true, message: "Opening balances saved as an editable draft." });
-    } catch (error) { res.status(500).json({ success: false, message: error.message }); }
+    } catch (error) { await connection.rollback(); res.status(error.status || 500).json({ success: false, message: error.status ? error.message : "Unable to save opening balances.", code: error.status ? error.code : undefined }); }
+    finally { connection.release(); }
 });
 
 router.post("/members/:memberId/reclassify-development-arrears", authenticateToken, controlRoles, async (req, res) => {
@@ -102,18 +120,26 @@ router.post("/members/:memberId/post", authenticateToken, controlRoles, async (r
     try {
         await connection.beginTransaction();
         const memberId = Number(req.params.memberId);
+        await lockMembers(connection, [memberId]);
         const [rows] = await connection.query("SELECT * FROM member_opening_balances WHERE member_id = ? AND status = 'draft' FOR UPDATE", [memberId]);
         if (!rows.length) { await connection.rollback(); return res.status(409).json({ success: false, message: "An editable draft is required before posting." }); }
         const row = rows[0]; const reference = `OPEN-${row.opening_balance_id}`;
+        if (Number(row.share_capital || 0) > SHARE_CAPITAL_MAX) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: `Cannot post this opening balance: shares and capital exceed the ₦${SHARE_CAPITAL_MAX.toLocaleString()} per-member maximum.` });
+        }
+        await validateOpeningShares(connection, memberId, row.share_capital);
         const postings = [["ORD_SAV",row.ordinary_savings,"Opening ordinary savings"],["TGT_SAV",row.target_savings,"Opening Iléya or Ramadan Savings"],["SHARES",row.share_capital,"Opening shares and capital"]];
         for (const [code, value, narration] of postings) if (Number(value) > 0) {
             const [accounts] = await connection.query(`SELECT ma.member_account_id FROM member_accounts ma JOIN member_account_types mat ON mat.account_type_id=ma.account_type_id WHERE ma.member_id=? AND mat.code=? LIMIT 1`, [memberId,code]);
             if (!accounts.length) throw new Error(`Required ${code} member account is missing.`);
-            await connection.query(`INSERT INTO member_ledger_entries (member_account_id,transaction_date,value_date,direction,amount,reference_no,source_type,source_id,narration) VALUES (?,NOW(),?,'credit',?,?,'opening_balance',?,?)`, [accounts[0].member_account_id,row.effective_date,value,reference,row.opening_balance_id,narration]);
+            await postLedgerEntries(connection, [{ accountId: accounts[0].member_account_id, valueDate: row.effective_date, direction: "credit", amount: value, reference, sourceType: "opening_balance", sourceId: row.opening_balance_id, narration }]);
         }
         await connection.query("UPDATE member_opening_balances SET status='posted',posted_by=?,posted_at=NOW(),updated_by=? WHERE opening_balance_id=?", [req.user.userId,req.user.userId,row.opening_balance_id]);
+        await connection.query(`INSERT INTO audit_logs (user_id,action,entity_type,entity_id,before_data,after_data)
+            VALUES (?,'post','member_opening_balance',?,?,?)`, [req.user.userId, row.opening_balance_id, JSON.stringify(row), JSON.stringify({status:"posted",reference})]);
         await connection.commit(); res.json({ success: true, message: "Verified opening balances posted successfully." });
-    } catch (error) { await connection.rollback(); res.status(500).json({ success: false, message: error.message }); }
+    } catch (error) { await connection.rollback(); res.status(error.status || 500).json({ success: false, message: error.status ? error.message : "Unable to post opening balances.", code: error.status ? error.code : undefined }); }
     finally { connection.release(); }
 });
 module.exports = router;

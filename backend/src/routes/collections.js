@@ -1,3 +1,4 @@
+const { postLedgerEntries, lockMembers, shareBalance } = require("../services/shareCapital");
 const express = require("express");
 const multer = require("multer");
 const XLSX = require("xlsx");
@@ -53,6 +54,7 @@ const postMemberPayment = async (req, res) => {
                 instructions: submittedInstructions = {}
             } = req.body;
 
+            await lockMembers(connection, [memberId]);
             let instructions = submittedInstructions || {};
 
             const receivedAmount =
@@ -287,7 +289,7 @@ const postMemberPayment = async (req, res) => {
                 settings.feasibility_levy;
 
             const shareCapitalCap =
-                settings.share_capital_required;
+                Math.min(20000, settings.share_capital_required);
 
             /*
             |--------------------------------------------------------------------------
@@ -788,41 +790,7 @@ const postMemberPayment = async (req, res) => {
                     memberAccountId
                 });
 
-                await connection.query(
-                    `
-                    INSERT INTO member_ledger_entries
-                    (
-                        member_account_id,
-                        transaction_date,
-                        value_date,
-                        direction,
-                        amount,
-                        reference_no,
-                        source_type,
-                        source_id,
-                        narration
-                    )
-                    VALUES
-                    (
-                        ?, ?, ?,
-                        'credit',
-                        ?,
-                        ?,
-                        'receipt',
-                        ?,
-                        ?
-                    )
-                    `,
-                    [
-                        memberAccountId,
-                        paymentDate,
-                        paymentDate,
-                        amount,
-                        receiptNo,
-                        receiptId,
-                        narration
-                    ]
-                );
+                await postLedgerEntries(connection, [{accountId: memberAccountId, transactionDate: paymentDate, valueDate: paymentDate, direction: "credit", amount, reference: receiptNo, sourceType: "receipt", sourceId: receiptId, narration}]);
 
                 await creditGl(
                     glAccountId,
@@ -1620,45 +1588,7 @@ if (
                 shareCapitalCap > 0
             ) {
 
-                const [shareRows] =
-                    await connection.query(
-                        `
-                        SELECT
-                            COALESCE(
-                                SUM(
-                                    CASE
-                                        WHEN mle.direction = 'credit'
-                                        THEN mle.amount
-                                        ELSE -mle.amount
-                                    END
-                                ),
-                                0
-                            ) AS share_balance
-
-                        FROM member_accounts ma
-
-                        JOIN member_account_types mat
-                            ON mat.account_type_id =
-                               ma.account_type_id
-
-                        LEFT JOIN member_ledger_entries mle
-                            ON mle.member_account_id =
-                               ma.member_account_id
-
-                        WHERE ma.member_id = ?
-                          AND mat.code = 'SHARES'
-                          AND ma.status = 'active'
-                        `,
-                        [memberId]
-                    );
-
-
-                const currentShares =
-                    Number(
-                        shareRows[0]
-                            ?.share_balance || 0
-                    );
-
+                const currentShares = Number(await shareBalance(connection, memberId, true)) / 100;
 
                 const outstandingShareCapital =
                     Math.max(
@@ -3335,6 +3265,7 @@ if (
                 if (appliedTargetSavings + 0.009 < requestedTargetSavings) allocationIssues.push(`Iléya or Ramadan savings requested ${requestedTargetSavings.toFixed(2)} but only ${appliedTargetSavings.toFixed(2)} could be applied.`);
                 if (allocationIssues.length) {
                     await connection.rollback();
+            if (error.status) return res.status(error.status).json({ success: false, message: error.message, code: error.code });
                     return res.status(422).json({ success: false, code: "ALLOCATION_MISMATCH", message: `This allocation does not match the member's instructions. ${allocationIssues.join(" ")} Return it to the member for correction before final posting.` });
                 }
             }
@@ -3858,11 +3789,7 @@ router.post("/scheduled-payments/restore-october-levies", authenticateToken,
                     VALUES (?, ?, ?, ?, ?, 0.00), (?, ?, ?, ?, 0.00, ?)
                 `, [journalId, gl["1130"], member.member_id, `Restore October Development Levy receivable for member #${member.member_id}`, paid,
                     journalId, gl["2010"], member.member_id, `Reclass October Development Levy to Ordinary Savings for member #${member.member_id}`, paid]);
-                await connection.query(`
-                    INSERT INTO member_ledger_entries
-                        (member_account_id, transaction_date, value_date, direction, amount, reference_no, source_type, source_id, narration)
-                    VALUES (?, NOW(), CURDATE(), 'credit', ?, ?, 'development_levy_reallocation', ?, ?)
-                `, [accountRows[0].member_account_id, paid, reference, journalId, "October 2026 Development Levy reclassified to Ordinary Savings"]);
+                await postLedgerEntries(connection, [{accountId: accountRows[0].member_account_id, direction: "credit", amount: paid, reference, sourceType: "development_levy_reallocation", sourceId: journalId, narration: "October 2026 Development Levy reclassified to Ordinary Savings"}]);
                 await connection.query(`CALL sp_post_journal(?, ?)`, [journalId, req.user.userId]);
                 await connection.query(`
                     UPDATE member_monthly_levies
@@ -3882,6 +3809,7 @@ router.post("/scheduled-payments/restore-october-levies", authenticateToken,
             });
         } catch (error) {
             await connection.rollback();
+            if (error.status) return res.status(error.status).json({ success: false, message: error.message, code: error.code });
             console.error("October scheduled levy restoration error:", error);
             return res.status(500).json({ success: false, message: error.message || "Unable to restore October Development Levy records." });
         } finally {
@@ -4297,42 +4225,7 @@ router.post(
                     allocation.member_account_id
                 ) {
 
-                    await connection.query(
-                        `
-                        INSERT INTO member_ledger_entries
-                        (
-                            member_account_id,
-                            transaction_date,
-                            value_date,
-                            direction,
-                            amount,
-                            reference_no,
-                            source_type,
-                            source_id,
-                            narration
-                        )
-                        VALUES
-                        (
-                            ?,
-                            NOW(),
-                            CURDATE(),
-                            'debit',
-                            ?,
-                            ?,
-                            'receipt_reversal',
-                            ?,
-                            ?
-                        )
-                        `,
-                        [
-                            allocation.member_account_id,
-                            allocation.amount,
-                            reversalReference,
-                            receiptId,
-
-                            `Reversal of ${receipt.receipt_no}`
-                        ]
-                    );
+                    await postLedgerEntries(connection, [{accountId: allocation.member_account_id, direction: "debit", amount: allocation.amount, reference: reversalReference, sourceType: "receipt_reversal", sourceId: receiptId, narration: `Reversal of receipt ${receipt.receipt_no}`}]);
                 }
             }
 
@@ -5256,6 +5149,7 @@ router.post(
         } catch (error) {
 
             await connection.rollback();
+            if (error.status) return res.status(error.status).json({ success: false, message: error.message, code: error.code });
 
             console.error(
                 "Receipt reversal error:",
