@@ -1,0 +1,39 @@
+name: Automatic deposit allocation
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: automatic-deposit-allocation
+  cancel-in-progress: false
+jobs:
+  allocate-due-deposits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Post due deposits using the approved debt-first policy
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          const endpoint='https://cooperative-system-api.vercel.app/api/collections/automatic-allocation/run';
+          const tokenUrl=new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          tokenUrl.searchParams.set('audience',endpoint);
+          const auth=await fetch(tokenUrl,{headers:{Authorization:'Bearer '+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
+          if(!auth.ok)throw new Error('Unable to authenticate the scheduled job.');
+          const {value:token}=await auth.json();
+          console.log('::add-mask::'+token);
+          let failures=0,total=0;
+          for(let batch=0;batch<20;batch++){
+            const response=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(90000)});
+            if(!response.ok)throw new Error('Allocation endpoint returned HTTP '+response.status);
+            const result=await response.json();
+            total+=result.posted;failures+=result.failed;
+            console.log(`Batch ${batch+1}: ${result.posted} posted, ${result.failed} need review, ${result.remaining} remaining.`);
+            if(!result.attempted||!result.remaining)break;
+          }
+          console.log(`Completed: ${total} posted; ${failures} need review.`);
+          if(failures)process.exitCode=1;
+          NODE

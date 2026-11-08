@@ -1,3 +1,4 @@
+const {pendingPeriodDeposits} = require("../services/pendingDepositControls");
 const express = require("express");
 const pool = require("../db");
 const { getCooperativeFeeSettings } = require("../services/feeSettings");
@@ -975,6 +976,12 @@ router.post(
             |
             */
 
+            const pendingDeposits = await pendingPeriodDeposits(connection,period.start_date,period.end_date,true);
+            if (pendingDeposits.count) {
+                await connection.rollback();
+                return res.status(409).json({success:false,message:`The period cannot be closed: ${pendingDeposits.count} confirmed member deposit(s), totalling NGN ${pendingDeposits.amount.toFixed(2)}, remain unposted. Resolve their allocations first.`});
+            }
+
             const [unpostedRows] =
                 await connection.query(
                     `
@@ -1916,14 +1923,17 @@ router.get(
             |--------------------------------------------------------------------------
             */
 
+            const unpostedDeposits = await pendingPeriodDeposits(connection,period.start_date,period.end_date);
+
             const closeReady =
-                receipts.pendingCount === 0 &&
+                unpostedDeposits.count === 0 && receipts.pendingCount === 0 &&
                 Math.abs(
                     allocationDifference
                 ) <= 0.009;
 
 
             const closeBlockers = [];
+            if (unpostedDeposits.count) closeBlockers.push(`${unpostedDeposits.count} confirmed deposit(s), totalling NGN ${unpostedDeposits.amount.toFixed(2)}, have not been posted.`);
 
 
             if (
@@ -2112,6 +2122,7 @@ router.get(
 
 
                     closeReadiness: {
+                        unpostedDeposits,
                         ready:
                             closeReady,
 

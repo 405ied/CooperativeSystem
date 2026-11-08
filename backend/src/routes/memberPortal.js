@@ -439,7 +439,9 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
         const [rows] = await pool.query(`SELECT pending_deposit_id, payment_date, amount,
             protected_amount, distributable_amount, compulsory_allocations,
             external_reference, loan_payment, business_payment, target_savings, ordinary_savings,
-            status, allocation_due_at, member_authorized_at
+            status, allocation_due_at, member_authorized_at,
+            UNIX_TIMESTAMP(DATE_SUB(allocation_due_at,INTERVAL 24 HOUR))*1000 AS automatic_at_ms,
+            NOW()>=DATE_SUB(allocation_due_at,INTERVAL 24 HOUR) AS automatic_eligible
             FROM pending_member_deposits WHERE member_id = ?
               AND status IN ('awaiting_member', 'ready_to_post') ORDER BY confirmed_at DESC`,
         [req.member.memberId]);
@@ -452,7 +454,7 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
             loanPayment: Number(row.loan_payment), businessPayment: Number(row.business_payment),
             targetSavings: Number(row.target_savings), ordinarySavings: Number(row.ordinary_savings),
             status: row.status, allocationDueAt: row.allocation_due_at,
-            memberAuthorizedAt: row.member_authorized_at
+            memberAuthorizedAt: row.member_authorized_at, automaticAllocationAt: new Date(Number(row.automatic_at_ms)).toISOString(), automaticEligible: Boolean(row.automatic_eligible)
         })) });
     } catch (error) {
         return res.status(500).json({ success: false, message: "Unable to load deposits awaiting allocation." });
@@ -475,10 +477,12 @@ router.put("/pending-deposits/:pendingDepositId/allocation", authenticateMember,
         if (total <= 0 || total > Number(deposit.distributable_amount) + 0.009) {
             return res.status(400).json({ success: false, message: "Your allocation must be greater than zero and cannot exceed the balance remaining after compulsory deductions." });
         }
-        await pool.query(`UPDATE pending_member_deposits SET loan_payment = ?, business_payment = ?,
+        const [authorized] = await pool.query(`UPDATE pending_member_deposits SET loan_payment = ?, business_payment = ?,
             target_savings = ?, ordinary_savings = ?, status = 'ready_to_post', member_authorized_at = NOW()
-            WHERE pending_deposit_id = ? AND member_id = ? AND status = 'awaiting_member'`,
+            WHERE pending_deposit_id = ? AND member_id = ? AND status = 'awaiting_member' AND (receipt_id IS NULL OR EXISTS (SELECT 1 FROM receipts r WHERE r.receipt_id=pending_member_deposits.receipt_id AND r.status='reversed'))
+              AND NOW()<DATE_SUB(allocation_due_at,INTERVAL 24 HOUR)`,
         [values.loanPayment, values.businessPayment, values.targetSavings, values.ordinarySavings, id, req.member.memberId]);
+        if (!authorized.affectedRows) return res.status(409).json({success:false,message:"The automatic allocation cutoff has been reached or this deposit is already being posted. Refresh your deposits."});
         return res.json({ success: true, message: "Allocation authorized and returned to the cooperative for final posting." });
     } catch (error) {
         return res.status(500).json({ success: false, message: "Unable to authorize this allocation." });
