@@ -62,7 +62,7 @@ router.post(
             // 1. Read levy amount from settings
             // -----------------------------------------
 
-            const effectiveDate = `${periodYear}-${String(periodMonth).padStart(2, "0")}-01`;
+            const effectiveDate = `${periodYear}-${String(periodMonth).padStart(2, "0")}-21`;
             const feeSettings = await getCooperativeFeeSettings(connection, effectiveDate);
             const levyAmount = feeSettings.development_levy_monthly;
 

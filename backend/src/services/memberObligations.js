@@ -3,18 +3,18 @@ const { isBeforeOrInOpeningBalanceMonth } = require("./openingBalanceBaseline");
 
 const ensureMemberObligations = async (connection, { memberId, effectiveDate, userId }) => {
     const [members] = await connection.query(
-        `SELECT member_id, membership_no, joined_date,
+        `SELECT member_id, membership_no, joined_date, DATE_FORMAT(joined_date,'%Y-%m-%d') AS onboarding_date,
                 (DATE(?) >= joined_date) AS effective_on_or_after_joining
          FROM members WHERE member_id = ? LIMIT 1 FOR UPDATE`,
         [effectiveDate, memberId]
     );
     if (!members.length) throw new Error("Member not found while initializing obligations.");
 
-    const settings = await getCooperativeFeeSettings(connection, effectiveDate);
+    const onboardingSettings = await getCooperativeFeeSettings(connection, members[0].onboarding_date);
     const onboarding = [
-        ["registration_fee", settings.registration_fee],
-        ["bylaw_fee", settings.bylaw_fee],
-        ["passbook_fee", settings.passbook_fee],
+        ["registration_fee", onboardingSettings.registration_fee],
+        ["bylaw_fee", onboardingSettings.bylaw_fee],
+        ["passbook_fee", onboardingSettings.passbook_fee],
     ];
 
     for (const [chargeType, amountDue] of onboarding) {
@@ -39,7 +39,7 @@ const ensureMemberObligations = async (connection, { memberId, effectiveDate, us
     }
 
     const [periodRows] = await connection.query(`
-        SELECT period_id, period_year, period_month, period_name
+        SELECT period_id, period_year, period_month, period_name, DATE_FORMAT(start_date,'%Y-%m-%d') AS levy_effective_date
         FROM cooperative_periods
         WHERE ? BETWEEN start_date AND end_date
         LIMIT 1
@@ -51,6 +51,8 @@ const ensureMemberObligations = async (connection, { memberId, effectiveDate, us
     if (await isBeforeOrInOpeningBalanceMonth(connection, memberId, period.period_year, period.period_month)) {
         return { developmentLevyCreated: false };
     }
+    // The levy belongs to the cooperative period, even when assessed or paid later.
+    const settings = await getCooperativeFeeSettings(connection, period.levy_effective_date);
     const developmentLevy = settings.development_levy_monthly;
     const [levyResult] = await connection.query(`
         INSERT IGNORE INTO member_monthly_levies

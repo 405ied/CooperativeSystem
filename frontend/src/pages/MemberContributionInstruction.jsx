@@ -2,27 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import memberApi from "../api/memberApi";
 
-const empty = { loanPayment: "", businessPayment: "", targetSavings: "", ordinarySavings: "" };
+import { emptyAllocation as empty, formValues, fitInstructionToRemainder } from "../utils/contributionForm.mjs";
 const money = (value) => new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(Number(value || 0));
 
-function fitInstructionToRemainder(instruction, remainder) {
-    const fitted = {
-        loanPayment: Number(instruction?.loanPayment || 0),
-        businessPayment: Number(instruction?.businessPayment || 0),
-        targetSavings: Number(instruction?.targetSavings || 0),
-        ordinarySavings: Number(instruction?.ordinarySavings || 0)
-    };
-    let excess = Math.max(0, Object.values(fitted).reduce((sum, value) => sum + value, 0) - Number(remainder || 0));
-    for (const field of ["ordinarySavings", "targetSavings", "businessPayment", "loanPayment"]) {
-        const reduction = Math.min(fitted[field], excess);
-        fitted[field] = Number((fitted[field] - reduction).toFixed(2));
-        excess = Number((excess - reduction).toFixed(2));
-    }
-    return Object.fromEntries(Object.entries(fitted).map(([key, value]) => [key, value ? String(value) : ""]));
-}
-
-function AllocationFields({ form, onChange, disabled }) {
-    return <><label>Loan repayment (NGN)<input name="loanPayment" type="number" min="0" step="0.01" value={form.loanPayment} onChange={onChange} disabled={disabled} /></label>
+function AllocationFields({ form, onChange, disabled, legacyCombined = false }) {
+    return <><label>{legacyCombined ? "Previously combined loan repayment (NGN)" : "Normal loan repayment (NGN)"}<input name="loanPayment" type="number" min="0" step="0.01" value={form.loanPayment} onChange={onChange} disabled={disabled} /></label>
+        <label>Compassion loan repayment (NGN)<input name="compassionLoanPayment" type="number" min="0" step="0.01" value={form.compassionLoanPayment} onChange={onChange} disabled={disabled} /></label>
         <label>Internal Business repayment (NGN)<input name="businessPayment" type="number" min="0" step="0.01" value={form.businessPayment} onChange={onChange} disabled={disabled} /></label>
         <label>Iléya or Ramadan Savings (NGN)<input name="targetSavings" type="number" min="0" step="0.01" value={form.targetSavings} onChange={onChange} disabled={disabled} /></label>
         <label>Ordinary Savings (NGN)<input name="ordinarySavings" type="number" min="0" step="0.01" value={form.ordinarySavings} onChange={onChange} disabled={disabled} /></label></>;
@@ -36,6 +21,7 @@ function MemberContributionInstruction() {
     const [allocations, setAllocations] = useState({});
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [allocationSupported, setAllocationSupported] = useState(false);
     const [error, setError] = useState("");
     const [success, setSuccess] = useState("");
 
@@ -51,16 +37,18 @@ function MemberContributionInstruction() {
             const [standingResponse, depositResponse] = await Promise.all([
                 memberApi.get("/contribution-instruction"), memberApi.get("/pending-deposits")
             ]);
+            const supported = standingResponse.data.supportsSeparateLoanAllocation === true;
+            setAllocationSupported(supported);
+            if (!supported) setError("Compassion-loan allocation is not available yet. Please contact the cooperative before saving an allocation.");
             const standing = standingResponse.data.instruction;
             setInstruction(standing);
-            if (standing) setForm({ loanPayment: String(standing.loanPayment || ""), businessPayment: String(standing.businessPayment || ""), targetSavings: String(standing.targetSavings || ""), ordinarySavings: String(standing.ordinarySavings || "") });
+            if (standing) setForm(formValues(standing));
             const pending = depositResponse.data.deposits || [];
             setDeposits(pending);
             setAllocations(Object.fromEntries(pending.map((deposit) => [deposit.pendingDepositId,
                 deposit.status === "awaiting_member" && standing
                     ? fitInstructionToRemainder(standing, deposit.distributableAmount)
-                    : { loanPayment: String(deposit.loanPayment || ""), businessPayment: String(deposit.businessPayment || ""),
-                    targetSavings: String(deposit.targetSavings || ""), ordinarySavings: String(deposit.ordinarySavings || "") }
+                    : formValues(deposit, deposit.status !== "awaiting_member")
             ])));
         } catch (requestError) { handleError(requestError); }
         finally { setLoading(false); }
@@ -70,9 +58,9 @@ function MemberContributionInstruction() {
     const total = useMemo(() => Object.values(form).reduce((sum, value) => sum + Number(value || 0), 0), [form]);
     const changeStanding = (event) => setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
     const saveStanding = async (event) => {
-        event.preventDefault(); setSaving(true); setError(""); setSuccess("");
+        event.preventDefault(); if (!allocationSupported) return; setSaving(true); setError(""); setSuccess("");
         try {
-            const payload = Object.fromEntries(Object.entries(form).map(([key, value]) => [key, Number(value || 0)]));
+            const payload = { ...Object.fromEntries(Object.entries(form).map(([key, value]) => [key, Number(value || 0)])), loanAllocationMode: "separate" };
             const { data } = await memberApi.put("/contribution-instruction", payload);
             setInstruction(data.instruction); setSuccess(data.message);
         } catch (requestError) { handleError(requestError); }
@@ -80,10 +68,10 @@ function MemberContributionInstruction() {
     };
     const changeDeposit = (id, event) => setAllocations((current) => ({ ...current, [id]: { ...current[id], [event.target.name]: event.target.value } }));
     const authorizeDeposit = async (event, deposit) => {
-        event.preventDefault(); setSaving(true); setError(""); setSuccess("");
+        event.preventDefault(); if (!allocationSupported) return; setSaving(true); setError(""); setSuccess("");
         try {
             const allocation = allocations[deposit.pendingDepositId] || empty;
-            const payload = Object.fromEntries(Object.entries(allocation).map(([key, value]) => [key, Number(value || 0)]));
+            const payload = { ...Object.fromEntries(Object.entries(allocation).map(([key, value]) => [key, Number(value || 0)])), loanAllocationMode: "separate" };
             const { data } = await memberApi.put(`/pending-deposits/${deposit.pendingDepositId}/allocation`, payload);
             setSuccess(data.message); await load();
         } catch (requestError) { handleError(requestError); }
@@ -99,11 +87,11 @@ function MemberContributionInstruction() {
                 <div className="member-pending-deposits">{deposits.map((deposit) => {
                     const allocation = allocations[deposit.pendingDepositId] || empty;
                     const allocated = Object.values(allocation).reduce((sum, value) => sum + Number(value || 0), 0);
-                    const locked = deposit.status !== "awaiting_member" || deposit.automaticEligible;
+                    const locked = deposit.status !== "awaiting_member" || deposit.automaticEligible || !allocationSupported;
                     return <form key={deposit.pendingDepositId} className="member-deposit-card" onSubmit={(event) => authorizeDeposit(event, deposit)}>
                         <p>Automatic-allocation cutoff: {new Date(deposit.automaticAllocationAt).toLocaleString("en-NG",{timeZone:"Africa/Lagos"})} (Nigeria time). {deposit.automaticEligible && deposit.status === "awaiting_member" ? "This deposit is queued for automatic allocation." : ""}</p><div className="member-deposit-heading"><div><strong>{money(deposit.distributableAmount)}</strong><span>Available from {money(deposit.amount)} received · {String(deposit.paymentDate).slice(0, 10)}{deposit.externalReference ? ` · ${deposit.externalReference}` : ""}</span></div><span className={`status-badge ${deposit.status}`}>{deposit.status === "ready_to_post" ? "Member authorized · awaiting posting" : deposit.automaticEligible ? "Queued for automatic allocation" : "Your allocation required"}</span></div>
                         <div className="member-protected-summary"><div><span>Compulsory deductions reserved</span><strong>{money(deposit.protectedAmount)}</strong></div>{Object.entries(deposit.compulsoryAllocations || {}).filter(([key, value]) => !["ordinarySavings", "targetSavings"].includes(key) && Number(value) > 0).map(([key, value]) => <small key={key}>{key.replace(/([A-Z])/g, " $1").replace(/^./, letter => letter.toUpperCase())}: {money(value)}</small>)}</div>
-                        <div className="member-deposit-allocation"><AllocationFields form={allocation} onChange={(event) => changeDeposit(deposit.pendingDepositId, event)} disabled={locked || saving} /></div>
+                        <div className="member-deposit-allocation"><AllocationFields form={allocation} onChange={(event) => changeDeposit(deposit.pendingDepositId, event)} disabled={locked || saving} legacyCombined={deposit.status === "ready_to_post" && deposit.loanAllocationMode === "combined"} /></div>
                         <div className="member-loan-estimate"><span>Remainder allocated now</span><strong>{money(allocated)} of {money(deposit.distributableAmount)}</strong></div>
                         <p className="member-rule-note">The compulsory amount shown above has already been reserved by the cooperative. Any part of the remainder you leave unused goes to Ordinary Savings.</p>
                         {!locked && <button className="member-primary-button" disabled={saving || allocated <= 0 || allocated > deposit.distributableAmount}>{saving ? "Authorizing..." : "Authorize this remainder"}</button>}
@@ -111,8 +99,8 @@ function MemberContributionInstruction() {
                 })}</div>
             </section>
             <section className="member-loan-layout"><form className="member-panel member-loan-form" onSubmit={saveStanding}>
-                <div><p className="member-eyebrow">Default arrangement</p><h2>My standing monthly instruction</h2></div><p className="member-rule-note">This prefills future deposits. You can still change an individual deposit before authorizing it.</p>
-                <AllocationFields form={form} onChange={changeStanding} disabled={loading} /><div className="member-loan-estimate"><span>Planned monthly total</span><strong>{money(total)}</strong></div>
+                <div><p className="member-eyebrow">Default arrangement</p><h2>My standing monthly instruction</h2></div>{instruction?.loanAllocationMode === "combined" && Number(instruction.loanPayment) > 0 && <p className="member-form-error">Your previous saved loan amount of {money(instruction.loanPayment)} combined normal and compassion loans. Enter the amounts in the correct separate boxes and save to replace that instruction. The old saved instruction remains unchanged until you save.</p>}<p className="member-rule-note">This prefills future deposits. You can still change an individual deposit before authorizing it.</p>
+                <AllocationFields form={form} onChange={changeStanding} disabled={loading || !allocationSupported} /><div className="member-loan-estimate"><span>Planned monthly total</span><strong>{money(total)}</strong></div>
                 <label className="member-declaration"><input type="checkbox" required /><span>I authorize the cooperative to retain this as my default contribution arrangement.</span></label>
                 <button className="member-primary-button" disabled={loading || saving || total <= 0}>{saving ? "Saving..." : instruction ? "Update standing instruction" : "Save standing instruction"}</button>
             </form><aside className="member-panel member-eligibility-card"><p className="member-eyebrow">Protection</p><h2>How every deposit is handled</h2><ol className="member-contribution-rules"><li>The cooperative confirms the money received.</li><li>You allocate the confirmed amount.</li><li>Compulsory obligations remain first.</li><li>Staff performs the final posting and your receipt appears.</li></ol><p className="member-rule-note">A confirmed deposit is not spendable or withdrawable until final posting.</p></aside></section>

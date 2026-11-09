@@ -1,3 +1,4 @@
+const {pendingDepositInstructions} = require('./loanAllocations');
 const {kobo, naira, lockMembers} = require('./shareCapital');
 const {lockDepositPeriod,periodDeadlineSql} = require('./pendingDepositControls');
 const POLICY = Object.freeze({version:2, deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, split:'proportional_outstanding', surplus:'ordinary_savings_after_debts_cleared'});
@@ -77,8 +78,7 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
         const response={status(code){status=code;return this;},json(value){body=value;return this;}};
         await postPayment({user:{userId:actorId},body:{memberId:deposit.member_id,paymentMethodId:deposit.payment_method_id,
             bankAccountId:deposit.bank_account_id,paymentDate:deposit.normalized_payment_date,totalAmount:Number(deposit.amount),
-            externalReference:deposit.external_reference,instructions:automatic?{}:{loanPayment:Number(deposit.loan_payment)+Number(compulsory.normalLoan||0)+Number(compulsory.compassionLoan||0),
-                businessPayment:Number(deposit.business_payment)+Number(compulsory.internalBusiness||0),targetSavings:Number(deposit.target_savings),ordinarySavings:Number(deposit.ordinary_savings)},
+            externalReference:deposit.external_reference,instructions:automatic?{}:pendingDepositInstructions(deposit,compulsory),
             scheduledAllocationOverride:true,disableStandingInstruction:true,requireRequestedAllocations:true}},response,execution);
         if(status>=400||!body?.success){const error=new Error(body?.message||'Deposit posting failed.');error.status=status;error.code=body?.code||'POSTING_FAILED';throw error;}
         const receipt=body.receipt;

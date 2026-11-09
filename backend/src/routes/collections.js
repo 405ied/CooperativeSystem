@@ -1,3 +1,4 @@
+const {loanMode,loanBudgets,loanAllocationIssues,pendingDepositInstructions} = require("../services/loanAllocations");
 const {lockDepositPeriod,periodDeadlineSql} = require("../services/pendingDepositControls");
 const { postLedgerEntries, lockMembers, shareBalance } = require("../services/shareCapital");
 const express = require("express");
@@ -102,7 +103,7 @@ const postMemberPayment = async (req, res, execution = {}) => {
 
             if (!req.body.disableStandingInstruction && !Object.values(instructions).some((value) => Number(value) > 0)) {
                 const [standingRows] = await connection.query(`
-                    SELECT loan_payment, business_payment, target_savings, ordinary_savings
+                    SELECT *
                     FROM member_contribution_instructions
                     WHERE member_id = ? AND status = 'active'
                     LIMIT 1
@@ -110,6 +111,8 @@ const postMemberPayment = async (req, res, execution = {}) => {
                 if (standingRows[0]) {
                     instructions = {
                         loanPayment: Number(standingRows[0].loan_payment),
+                        compassionLoanPayment: Number(standingRows[0].compassion_loan_payment || 0),
+                        loanAllocationMode: standingRows[0].loan_allocation_mode || "combined",
                         businessPayment: Number(standingRows[0].business_payment),
                         targetSavings: Number(standingRows[0].target_savings),
                         ordinarySavings: Number(standingRows[0].ordinary_savings)
@@ -1109,7 +1112,7 @@ if (
             |
             | Development Levy:
             |
-            | - ₦300 through December 2026; ₦1,000 from January 2027
+            | - ₦300 through the December period; ₦1,000 from 21 January 2027
             | - Unpaid amounts accumulate
             | - Oldest outstanding month is settled first
             | - Partial settlement is allowed
@@ -1321,7 +1324,7 @@ if (
             |
             | Current fees through December 2026: Registration ₦1,000,
             | By-law ₦500, Passbook ₦500.
-            | Reviewed fees from January 2027: Registration ₦3,000,
+            | Reviewed fees from 1 October 2026: Registration ₦3,000,
             | By-law ₦1,000, Passbook ₦1,000.
             |
             | These are collected only while outstanding.
@@ -2424,21 +2427,9 @@ if (
                 instructions = await execution.planInstructions({ connection, availableKobo: BigInt(remainingKobo) });
             }
 
-            const requestedLoanPayment =
-                Math.max(
-                    0,
-                    Number(
-                        instructions.loanPayment
-                    ) || 0
-                );
-
-            const compulsoryLoanAlreadyPaid =
-                Number(
-                    (
-                        allocations.normalLoan +
-                        allocations.compassionLoan
-                    ).toFixed(2)
-                );
+            for (const loanBudget of loanBudgets(instructions)) {
+                const requestedLoanPayment = loanBudget.requested;
+                const compulsoryLoanAlreadyPaid = loanBudget.keys.reduce((sum,key)=>sum+Number(allocations[key]||0),0);
 
             const extraLoanRequested =
                 Math.max(
@@ -2503,10 +2494,7 @@ if (
                               'overdue'
                           )
 
-                          AND fp.product_code IN (
-                              'QH-001',
-                              'CL-001'
-                          )
+                          AND fp.product_code IN (?)
 
                         ORDER BY
                             fi.due_date ASC,
@@ -2514,7 +2502,7 @@ if (
 
                         FOR UPDATE
                         `,
-                        [memberId]
+                        [memberId, loanBudget.products]
                     );
 
 
@@ -2772,7 +2760,7 @@ if (
                         for (const liability of [
                             { type: "normal_loan", key: "normalLoan", column: "normal_loan_outstanding" },
                             { type: "compassion_loan", key: "compassionLoan", column: "compassion_loan_outstanding" }
-                        ]) {
+                        ].filter(liability => loanBudget.keys.includes(liability.key))) {
                             if (extraLoanRemaining <= 0 || remainingKobo <= 0) break;
                             const outstanding = Math.max(0, Number(opening[liability.column] || 0) - Number(paidByType[liability.type] || 0));
                             const paidNow = allocateAvailable(Math.min(outstanding, extraLoanRemaining));
@@ -2790,7 +2778,8 @@ if (
                     }
                 }
             }
-                        /*
+                        } // Keep normal and compassion repayment budgets separate.
+            /*
             |--------------------------------------------------------------------------
             | VOLUNTARY EXTRA INTERNAL BUSINESS REPAYMENT
             |--------------------------------------------------------------------------
@@ -3260,19 +3249,16 @@ if (
             }
 
             if (req.body.requireRequestedAllocations === true) {
-                const requestedLoan = Number(instructions.loanPayment || 0);
-                const appliedLoan = Number((allocations.normalLoan + allocations.compassionLoan).toFixed(2));
                 const requestedBusiness = Number(instructions.businessPayment || 0);
                 const appliedBusiness = Number(allocations.internalBusiness || 0);
                 const requestedTargetSavings = Number(instructions.targetSavings || 0);
                 const appliedTargetSavings = Number(allocations.targetSavings || 0);
-                const allocationIssues = [];
-                if (appliedLoan + 0.009 < requestedLoan) allocationIssues.push(`Loan repayment requested ${requestedLoan.toFixed(2)} but only ${appliedLoan.toFixed(2)} could be applied.`);
+                const allocationIssues = loanAllocationIssues(instructions, allocations);
+
                 if (appliedBusiness + 0.009 < requestedBusiness) allocationIssues.push(`Internal business repayment requested ${requestedBusiness.toFixed(2)} but only ${appliedBusiness.toFixed(2)} could be applied.`);
                 if (appliedTargetSavings + 0.009 < requestedTargetSavings) allocationIssues.push(`Iléya or Ramadan savings requested ${requestedTargetSavings.toFixed(2)} but only ${appliedTargetSavings.toFixed(2)} could be applied.`);
                 if (allocationIssues.length) {
                     await connection.rollback();
-            if (error.status) return res.status(error.status).json({ success: false, message: error.message, code: error.code });
                     return res.status(422).json({ success: false, code: "ALLOCATION_MISMATCH", message: `This allocation does not match the member's instructions. ${allocationIssues.join(" ")} Return it to the member for correction before final posting.` });
                 }
             }
@@ -3370,6 +3356,8 @@ if (
 },
 
                     memberInstructions: {
+                        compassionLoanPayment: Number(instructions.compassionLoanPayment || 0),
+                        loanAllocationMode: loanMode(instructions),
                         loanPayment:
                             Number(
                                 instructions.loanPayment
@@ -3711,7 +3699,7 @@ router.post("/pending-deposits/:pendingDepositId/recalculate", authenticateToken
             await pool.query(`
                 UPDATE pending_member_deposits
                 SET protected_amount = ?, distributable_amount = ?, compulsory_allocations = ?,
-                    loan_payment = 0.00, business_payment = 0.00,
+                    loan_payment = 0.00, compassion_loan_payment = 0.00, loan_allocation_mode = 'combined', business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
                     status = 'awaiting_member', member_authorized_at = NULL
                 WHERE pending_deposit_id = ? AND status IN ('awaiting_member', 'ready_to_post')
@@ -5095,7 +5083,7 @@ const reverseReceipt = async (req, res, execution = {}) => {
             await connection.query(`
                 UPDATE pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date
                 SET pd.status = 'awaiting_member',
-                    loan_payment = 0.00, business_payment = 0.00,
+                    loan_payment = 0.00, compassion_loan_payment = 0.00, loan_allocation_mode = 'combined', business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
                     member_authorized_at = NULL, posted_at = NULL, allocation_due_at = ${periodDeadlineSql('cp.end_date')}
                 WHERE pd.receipt_id = ? AND pd.status = 'posted'
@@ -5200,7 +5188,7 @@ router.post("/receipts/:receiptId/reopen-allocation", authenticateToken,
             const allocationPeriod = await lockDepositPeriod(connection,linkedDeposit.payment_date);
             await connection.query(`
                 UPDATE pending_member_deposits
-                SET status = 'awaiting_member', loan_payment = 0.00, business_payment = 0.00,
+                SET status = 'awaiting_member', loan_payment = 0.00, compassion_loan_payment = 0.00, loan_allocation_mode = 'combined', business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
                     member_authorized_at = NULL, posted_at = NULL, allocation_due_at = ?
                 WHERE pending_deposit_id = ?
@@ -5285,7 +5273,7 @@ router.get("/pending-deposits", authenticateToken,
             amount: Number(row.amount), protectedAmount: Number(row.protected_amount),
             distributableAmount: Number(row.distributable_amount), compulsoryAllocations: row.compulsory_allocations,
             externalReference: row.external_reference,
-            loanPayment: Number(row.loan_payment), businessPayment: Number(row.business_payment),
+            loanPayment: Number(row.loan_payment), compassionLoanPayment: Number(row.compassion_loan_payment || 0), loanAllocationMode: row.loan_allocation_mode || "combined", businessPayment: Number(row.business_payment),
             targetSavings: Number(row.target_savings), ordinarySavings: Number(row.ordinary_savings),
             status: row.status, allocationDueAt: new Date(Number(row.period_deadline_ms)).toISOString(), automaticAllocationAt: new Date(Number(row.automatic_at_ms)).toISOString(), automaticEligible: Boolean(row.automatic_eligible), automaticReviewRequired: Boolean(row.last_auto_failure)
         })) });
@@ -5326,12 +5314,7 @@ router.post("/pending-deposits/:pendingDepositId/preview-allocation", authentica
                 paymentDate: deposit.normalized_payment_date,
                 totalAmount: Number(deposit.amount),
                 externalReference: deposit.external_reference,
-                instructions: {
-                    loanPayment: Number(deposit.loan_payment || 0) + Number(compulsory.normalLoan || 0) + Number(compulsory.compassionLoan || 0),
-                    businessPayment: Number(deposit.business_payment || 0) + Number(compulsory.internalBusiness || 0),
-                    targetSavings: Number(deposit.target_savings || 0),
-                    ordinarySavings: Number(deposit.ordinary_savings || 0)
-                },
+                instructions: pendingDepositInstructions(deposit, compulsory),
                 scheduledAllocationOverride: true,
                 disableStandingInstruction: true,
                 previewOnly: true
@@ -5339,24 +5322,21 @@ router.post("/pending-deposits/:pendingDepositId/preview-allocation", authentica
             if (previewStatus >= 400 || !previewBody?.success) return res.status(previewStatus).json(previewBody || { success: false, message: "Unable to preview this allocation." });
 
             const allocations = previewBody.preview.allocations || {};
-            const requested = {
-                loanPayment: Number(deposit.loan_payment || 0) + Number(compulsory.normalLoan || 0) + Number(compulsory.compassionLoan || 0),
-                businessPayment: Number(deposit.business_payment || 0) + Number(compulsory.internalBusiness || 0),
-                targetSavings: Number(deposit.target_savings || 0),
-                ordinarySavings: Number(deposit.ordinary_savings || 0)
-            };
+            const fullInstructions = pendingDepositInstructions(deposit, compulsory);
+            const requested = Object.fromEntries(["loanPayment","compassionLoanPayment","businessPayment","targetSavings","ordinarySavings"].map(key=>[key,fullInstructions[key]]));
             const applied = {
-                loanPayment: Number((Number(allocations.normalLoan || 0) + Number(allocations.compassionLoan || 0)).toFixed(2)),
+                loanPayment: fullInstructions.loanAllocationMode === "combined" ? Number((Number(allocations.normalLoan || 0) + Number(allocations.compassionLoan || 0)).toFixed(2)) : Number(allocations.normalLoan || 0),
+                compassionLoanPayment: fullInstructions.loanAllocationMode === "combined" ? 0 : Number(allocations.compassionLoan || 0),
                 businessPayment: Number(allocations.internalBusiness || 0),
                 targetSavings: Number(allocations.targetSavings || 0),
                 ordinarySavings: Number(allocations.ordinarySavings || 0)
             };
-            const issues = [];
-            if (applied.loanPayment + 0.009 < requested.loanPayment) issues.push(`Loan repayment requested ${requested.loanPayment.toFixed(2)} but only ${applied.loanPayment.toFixed(2)} can be applied.`);
+            const issues = loanAllocationIssues(fullInstructions, allocations);
+
             if (applied.businessPayment + 0.009 < requested.businessPayment) issues.push(`Internal business repayment requested ${requested.businessPayment.toFixed(2)} but only ${applied.businessPayment.toFixed(2)} can be applied.`);
             if (applied.targetSavings + 0.009 < requested.targetSavings) issues.push(`Iléya or Ramadan savings requested ${requested.targetSavings.toFixed(2)} but only ${applied.targetSavings.toFixed(2)} can be applied.`);
 
-            return res.json({ success: true, valid: issues.length === 0, issues, requested, applied,
+            return res.json({ success: true, valid: issues.length === 0, issues, requested, applied, loanAllocationMode: fullInstructions.loanAllocationMode,
                 compulsoryAmount: Number(deposit.protected_amount), distributableAmount: Number(deposit.distributable_amount),
                 membershipNo: deposit.membership_no });
         } catch (error) {

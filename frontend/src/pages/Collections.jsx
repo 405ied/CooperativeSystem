@@ -72,6 +72,7 @@ function Collections() {
             externalReference: "",
 
             loanPayment: "",
+            compassionLoanPayment: "",
             businessPayment: "",
             targetSavings: "",
             ordinarySavings: "",
@@ -446,6 +447,8 @@ function Collections() {
 
 
                     instructions: {
+                        compassionLoanPayment: Number(form.compassionLoanPayment || 0),
+                        loanAllocationMode: "separate",
 
                         loanPayment:
                             Number(
@@ -1076,7 +1079,7 @@ function Collections() {
                 {!pendingDeposits.length && <p className="member-empty-state">There are no deposits awaiting member allocation.</p>}
                 <div className="pending-deposit-list">{pendingDeposits.map((deposit) => {
                     const allocationPreview = allocationPreviews[deposit.pendingDepositId];
-                    const allocationNames = { normalLoan: "Normal loan repayment", compassionLoan: "Compassion loan repayment", internalBusiness: "Internal business repayment", developmentLevyArrears: "Development levy arrears", developmentLevy: "Current development levy", feasibilityLevy: "Feasibility levy", targetSavings: "Iléya or Ramadan savings", ordinarySavings: "Ordinary savings" };
+                    const allocationNames = { loanPayment: allocationPreview?.loanAllocationMode === "combined" ? "Combined loan repayment (previous instruction)" : "Normal loan repayment", compassionLoanPayment: "Compassion loan repayment", businessPayment: "Internal business repayment", normalLoan: "Normal loan repayment", compassionLoan: "Compassion loan repayment", internalBusiness: "Internal business repayment", developmentLevyArrears: "Development levy arrears", developmentLevy: "Current development levy", feasibilityLevy: "Feasibility levy", targetSavings: "Iléya or Ramadan savings", ordinarySavings: "Ordinary savings" };
                     return <article key={deposit.pendingDepositId}>
                         <div className="pending-deposit-row">
                             <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>

@@ -9,3 +9,6 @@
 !backend/sql/029_restore_current_fees_and_schedule_2027.sql
 !backend/sql/030_keep_feasibility_levy_unchanged.sql
 !backend/sql/031_opening_liability_repayments.sql
+
+!backend/sql/035_separate_compassion_allocations.sql
+!backend/sql/036_independent_onboarding_fee_dates.sql

@@ -1,3 +1,4 @@
+const {ALLOCATION_FIELDS,allocationValues,loanMode} = require("../services/loanAllocations");
 const {periodDeadlineSql} = require("../services/pendingDepositControls");
 const express = require("express");
 const bcrypt = require("bcrypt");
@@ -408,9 +409,8 @@ router.post("/change-password", authenticateMember, async (req, res) => {
 
 router.get("/contribution-instruction", authenticateMember, async (req, res) => {
     try {
-        const [rows] = await pool.query(`
-            SELECT loan_payment, business_payment, target_savings,
-                   ordinary_savings, status, authorized_at, updated_at
+        const [rows,fields] = await pool.query(`
+            SELECT *
             FROM member_contribution_instructions
             WHERE member_id = ?
             LIMIT 1
@@ -419,8 +419,11 @@ router.get("/contribution-instruction", authenticateMember, async (req, res) => 
         const row = rows[0];
         return res.json({
             success: true,
+            supportsSeparateLoanAllocation: fields.some(field=>field.name==="compassion_loan_payment") && fields.some(field=>field.name==="loan_allocation_mode"),
             instruction: row ? {
                 loanPayment: Number(row.loan_payment),
+                compassionLoanPayment: Number(row.compassion_loan_payment || 0),
+                loanAllocationMode: row.loan_allocation_mode || "combined",
                 businessPayment: Number(row.business_payment),
                 targetSavings: Number(row.target_savings),
                 ordinarySavings: Number(row.ordinary_savings),
@@ -430,6 +433,8 @@ router.get("/contribution-instruction", authenticateMember, async (req, res) => 
             } : null
         });
     } catch (error) {
+        if (error.code === "ER_BAD_FIELD_ERROR") return res.status(503).json({success:false,message:"Apply migration 035 before saving separate compassion-loan allocations.",migrationRequired:"035_separate_compassion_allocations.sql"});
+        if (error.status) return res.status(error.status).json({success:false,message:error.message,code:error.code});
         console.error("Member contribution instruction load error:", error);
         return res.status(500).json({ success: false, message: "Unable to load your contribution instruction." });
     }
@@ -450,12 +455,14 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
             distributableAmount: Number(row.distributable_amount),
             compulsoryAllocations: row.compulsory_allocations,
             externalReference: row.external_reference,
-            loanPayment: Number(row.loan_payment), businessPayment: Number(row.business_payment),
+            loanPayment: Number(row.loan_payment), compassionLoanPayment: Number(row.compassion_loan_payment || 0), loanAllocationMode: row.loan_allocation_mode || "combined", businessPayment: Number(row.business_payment),
             targetSavings: Number(row.target_savings), ordinarySavings: Number(row.ordinary_savings),
             status: row.status, allocationDueAt: new Date(Number(row.period_deadline_ms)).toISOString(),
             memberAuthorizedAt: row.member_authorized_at, automaticAllocationAt: new Date(Number(row.automatic_at_ms)).toISOString(), automaticEligible: Boolean(row.automatic_eligible)
         })) });
     } catch (error) {
+        if (error.code === "ER_BAD_FIELD_ERROR") return res.status(503).json({success:false,message:"Apply migration 035 before saving separate compassion-loan allocations.",migrationRequired:"035_separate_compassion_allocations.sql"});
+        if (error.status) return res.status(error.status).json({success:false,message:error.message,code:error.code});
         return res.status(500).json({ success: false, message: "Unable to load deposits awaiting allocation." });
     }
 });
@@ -463,8 +470,9 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
 router.put("/pending-deposits/:pendingDepositId/allocation", authenticateMember, async (req, res) => {
     try {
         const id = Number(req.params.pendingDepositId);
-        const fields = ["loanPayment", "businessPayment", "targetSavings", "ordinarySavings"];
-        const values = Object.fromEntries(fields.map(field => [field, Number(req.body[field] || 0)]));
+        const fields = ALLOCATION_FIELDS;
+        const values = allocationValues(req.body);
+        const mode = loanMode(req.body);
         if (!id || fields.some(field => !Number.isFinite(values[field]) || values[field] < 0)) {
             return res.status(400).json({ success: false, message: "Enter valid allocation amounts of zero or more." });
         }
@@ -476,22 +484,25 @@ router.put("/pending-deposits/:pendingDepositId/allocation", authenticateMember,
         if (total <= 0 || total > Number(deposit.distributable_amount) + 0.009) {
             return res.status(400).json({ success: false, message: "Your allocation must be greater than zero and cannot exceed the balance remaining after compulsory deductions." });
         }
-        const [authorized] = await pool.query(`UPDATE pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date SET pd.loan_payment = ?, pd.business_payment = ?,
+        const [authorized] = await pool.query(`UPDATE pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date SET pd.loan_payment = ?, pd.compassion_loan_payment = ?, pd.loan_allocation_mode = ?, pd.business_payment = ?,
             pd.target_savings = ?, pd.ordinary_savings = ?, pd.status = 'ready_to_post', pd.member_authorized_at = NOW()
             WHERE pd.pending_deposit_id = ? AND pd.member_id = ? AND pd.status = 'awaiting_member' AND (receipt_id IS NULL OR EXISTS (SELECT 1 FROM receipts r WHERE r.receipt_id=pd.receipt_id AND r.status='reversed'))
               AND NOW()<DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR)`,
-        [values.loanPayment, values.businessPayment, values.targetSavings, values.ordinarySavings, id, req.member.memberId]);
+        [values.loanPayment, values.compassionLoanPayment, mode, values.businessPayment, values.targetSavings, values.ordinarySavings, id, req.member.memberId]);
         if (!authorized.affectedRows) return res.status(409).json({success:false,message:"The automatic allocation cutoff has been reached or this deposit is already being posted. Refresh your deposits."});
         return res.json({ success: true, message: "Allocation authorized and returned to the cooperative for final posting." });
     } catch (error) {
+        if (error.code === "ER_BAD_FIELD_ERROR") return res.status(503).json({success:false,message:"Apply migration 035 before saving separate compassion-loan allocations.",migrationRequired:"035_separate_compassion_allocations.sql"});
+        if (error.status) return res.status(error.status).json({success:false,message:error.message,code:error.code});
         return res.status(500).json({ success: false, message: "Unable to authorize this allocation." });
     }
 });
 
 router.put("/contribution-instruction", authenticateMember, async (req, res) => {
     try {
-        const fields = ["loanPayment", "businessPayment", "targetSavings", "ordinarySavings"];
-        const values = Object.fromEntries(fields.map((field) => [field, Number(req.body[field] || 0)]));
+        const fields = ALLOCATION_FIELDS;
+        const values = allocationValues(req.body);
+        const mode = loanMode(req.body);
         if (fields.some((field) => !Number.isFinite(values[field]) || values[field] < 0)) {
             return res.status(400).json({ success: false, message: "Every allocation must be a valid amount of zero or more." });
         }
@@ -502,22 +513,26 @@ router.put("/contribution-instruction", authenticateMember, async (req, res) => 
 
         await pool.query(`
             INSERT INTO member_contribution_instructions
-                (member_id, loan_payment, business_payment, target_savings, ordinary_savings, status, authorized_at)
-            VALUES (?, ?, ?, ?, ?, 'active', NOW())
+                (member_id, loan_payment, compassion_loan_payment, loan_allocation_mode, business_payment, target_savings, ordinary_savings, status, authorized_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NOW())
             ON DUPLICATE KEY UPDATE
                 loan_payment = VALUES(loan_payment),
+                compassion_loan_payment = VALUES(compassion_loan_payment),
+                loan_allocation_mode = VALUES(loan_allocation_mode),
                 business_payment = VALUES(business_payment),
                 target_savings = VALUES(target_savings),
                 ordinary_savings = VALUES(ordinary_savings),
                 status = 'active', authorized_at = NOW()
-        `, [req.member.memberId, values.loanPayment, values.businessPayment, values.targetSavings, values.ordinarySavings]);
+        `, [req.member.memberId, values.loanPayment, values.compassionLoanPayment, mode, values.businessPayment, values.targetSavings, values.ordinarySavings]);
 
         return res.json({
             success: true,
             message: "Your monthly contribution instruction has been authorized.",
-            instruction: { ...values, total, status: "active" }
+            instruction: { ...values, loanAllocationMode: mode, total, status: "active" }
         });
     } catch (error) {
+        if (error.code === "ER_BAD_FIELD_ERROR") return res.status(503).json({success:false,message:"Apply migration 035 before saving separate compassion-loan allocations.",migrationRequired:"035_separate_compassion_allocations.sql"});
+        if (error.status) return res.status(error.status).json({success:false,message:error.message,code:error.code});
         console.error("Member contribution instruction save error:", error);
         return res.status(500).json({ success: false, message: "Unable to save your contribution instruction." });
     }
