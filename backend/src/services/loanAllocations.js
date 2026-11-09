@@ -31,3 +31,14 @@ function pendingDepositInstructions(deposit,compulsory={}) {
         targetSavings:Number(deposit.target_savings||0),ordinarySavings:Number(deposit.ordinary_savings||0)};
 }
 module.exports={ALLOCATION_FIELDS,loanMode,allocationValues,loanBudgets,loanAllocationIssues,pendingDepositInstructions};
+
+// Reset optional fields only when present, so receipts remain reversible during rollout.
+// No cached metadata: a completed or partial migration is recognized immediately.
+async function pendingLoanResetSql(connection) {
+    const [,fields]=await connection.query('SELECT * FROM pending_member_deposits LIMIT 0');
+    const names=new Set(fields.map(field=>field.name));
+    return [names.has('compassion_loan_payment')?'compassion_loan_payment = 0.00':null,
+        names.has('loan_allocation_mode')?"loan_allocation_mode = 'combined'":null]
+        .filter(Boolean).map(fragment=>fragment+', ').join('');
+}
+module.exports.pendingLoanResetSql=pendingLoanResetSql;

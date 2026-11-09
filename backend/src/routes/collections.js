@@ -1,4 +1,4 @@
-const {loanMode,loanBudgets,loanAllocationIssues,pendingDepositInstructions} = require("../services/loanAllocations");
+const {loanMode,loanBudgets,loanAllocationIssues,pendingDepositInstructions,pendingLoanResetSql} = require("../services/loanAllocations");
 const {lockDepositPeriod,periodDeadlineSql} = require("../services/pendingDepositControls");
 const { postLedgerEntries, lockMembers, shareBalance } = require("../services/shareCapital");
 const express = require("express");
@@ -3699,7 +3699,7 @@ router.post("/pending-deposits/:pendingDepositId/recalculate", authenticateToken
             await pool.query(`
                 UPDATE pending_member_deposits
                 SET protected_amount = ?, distributable_amount = ?, compulsory_allocations = ?,
-                    loan_payment = 0.00, compassion_loan_payment = 0.00, loan_allocation_mode = 'combined', business_payment = 0.00,
+                    loan_payment = 0.00, ${await pendingLoanResetSql(pool)}business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
                     status = 'awaiting_member', member_authorized_at = NULL
                 WHERE pending_deposit_id = ? AND status IN ('awaiting_member', 'ready_to_post')
@@ -5083,7 +5083,7 @@ const reverseReceipt = async (req, res, execution = {}) => {
             await connection.query(`
                 UPDATE pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date
                 SET pd.status = 'awaiting_member',
-                    loan_payment = 0.00, compassion_loan_payment = 0.00, loan_allocation_mode = 'combined', business_payment = 0.00,
+                    loan_payment = 0.00, ${await pendingLoanResetSql(connection)}business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
                     member_authorized_at = NULL, posted_at = NULL, allocation_due_at = ${periodDeadlineSql('cp.end_date')}
                 WHERE pd.receipt_id = ? AND pd.status = 'posted'
@@ -5188,7 +5188,7 @@ router.post("/receipts/:receiptId/reopen-allocation", authenticateToken,
             const allocationPeriod = await lockDepositPeriod(connection,linkedDeposit.payment_date);
             await connection.query(`
                 UPDATE pending_member_deposits
-                SET status = 'awaiting_member', loan_payment = 0.00, compassion_loan_payment = 0.00, loan_allocation_mode = 'combined', business_payment = 0.00,
+                SET status = 'awaiting_member', loan_payment = 0.00, ${await pendingLoanResetSql(connection)}business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
                     member_authorized_at = NULL, posted_at = NULL, allocation_due_at = ?
                 WHERE pending_deposit_id = ?

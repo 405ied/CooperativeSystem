@@ -18,11 +18,24 @@ async function applyFile(name){const text=fs.readFileSync(path.join(base,'sql',n
   "INSERT INTO cooperative_periods VALUES(1,DATE_SUB(CURDATE(),INTERVAL 1 DAY),DATE_ADD(CURDATE(),INTERVAL 4 DAY),'open')",
   "INSERT INTO member_onboarding_charges VALUES(1,1,'registration_fee',1000,1000,'paid')"
  ])await pool.query(sql);
+ const {pendingLoanResetSql}=require(base+'/src/services/loanAllocations');
+ async function checkReset(){
+  const c=await pool.getConnection();
+  try{await c.beginTransaction();
+   await c.query(`UPDATE pending_member_deposits SET loan_payment=0, ${await pendingLoanResetSql(c)}business_payment=0 WHERE pending_deposit_id=1`);
+   const [[row]]=await c.query('SELECT * FROM pending_member_deposits WHERE pending_deposit_id=1');
+   assert.equal(row.loan_payment,'0.00');
+   if('compassion_loan_payment' in row)assert.equal(row.compassion_loan_payment,'0.00');
+   if('loan_allocation_mode' in row)assert.equal(row.loan_allocation_mode,'combined');
+  }finally{await c.rollback();c.release();}
+ }
+ await checkReset();console.log('PASS: reversal reset SQL works before migration without changing stored test amounts.');
  const Module=require('node:module'),routerPath=require.resolve(base+'/src/routes/memberPortal'),originalLoad=Module._load;let router;
  try{Module._load=function(request,parent,isMain){if(parent?.filename===routerPath&&request==='../db')return pool;return originalLoad.call(this,request,parent,isMain);};router=require(routerPath);}finally{Module._load=originalLoad;}
  async function invoke(method,route,body={},params={}){const layer=router.stack.find(x=>x.route?.path===route&&x.route.methods[method]);assert.ok(layer);let status=200,data;await layer.route.stack.at(-1).handle({member:{memberId:1},body,params},{status(code){status=code;return this;},json(value){data=value;return this;}});return {status,data};}
  let r=await invoke('get','/contribution-instruction');assert.equal(r.data.supportsSeparateLoanAllocation,false);console.log('PASS: feature reports unavailable before the schema migration.');
  await applyFile('035_separate_compassion_allocations.sql');
+ await checkReset();console.log('PASS: reversal reset SQL works after migration.');
  let [[legacy]]=await pool.query('SELECT loan_payment,compassion_loan_payment,loan_allocation_mode FROM member_contribution_instructions WHERE member_id=1');assert.equal(legacy.loan_payment,'100.00');assert.equal(legacy.compassion_loan_payment,'0.00');assert.equal(legacy.loan_allocation_mode,'combined');
  let [[pending]]=await pool.query('SELECT loan_payment,compassion_loan_payment,loan_allocation_mode FROM pending_member_deposits');assert.equal(pending.loan_payment,'70.00');assert.equal(pending.loan_allocation_mode,'combined');console.log('PASS: migration preserves legacy amounts and combined semantics.');
  r=await invoke('put','/contribution-instruction',{loanPayment:100,compassionLoanPayment:75,businessPayment:50,loanAllocationMode:'separate'});assert.equal(r.status,200);assert.equal(r.data.instruction.total,225);
@@ -33,6 +46,6 @@ async function applyFile(name){const text=fs.readFileSync(path.join(base,'sql',n
  r=await invoke('put','/contribution-instruction',{loanPayment:90,businessPayment:10});assert.equal(r.status,200);const [[oldClient]]=await pool.query('SELECT loan_allocation_mode FROM member_contribution_instructions WHERE member_id=1');assert.equal(oldClient.loan_allocation_mode,'combined');console.log('PASS: an older client retains combined-loan behavior.');
  const [before]=await pool.query('SELECT * FROM member_onboarding_charges');await applyFile('036_independent_onboarding_fee_dates.sql');const [after]=await pool.query('SELECT * FROM member_onboarding_charges');assert.deepEqual(after,before);console.log('PASS: fee-policy migration does not rewrite assessed or paid member fees.');
  const {getCooperativeFeeSettings}=require(base+'/src/services/feeSettings');let f=await getCooperativeFeeSettings(pool,'2026-11-08');assert.deepEqual([f.registration_fee,f.bylaw_fee,f.passbook_fee,f.development_levy_monthly],[3000,1000,1000,300]);f=await getCooperativeFeeSettings(pool,'2027-01-01');assert.equal(f.development_levy_monthly,300);f=await getCooperativeFeeSettings(pool,'2027-01-20');assert.equal(f.development_levy_monthly,300);f=await getCooperativeFeeSettings(pool,'2027-01-21');assert.equal(f.development_levy_monthly,1000);f=await getCooperativeFeeSettings(pool,'2026-09-30');assert.equal(f.registration_fee,1000);console.log('PASS: migrated settings enforce October onboarding rates and January-only development increase.');
- await applyFile('036_independent_onboarding_fee_dates.sql');console.log('PASS: fee-policy migration can be safely repeated.');console.log('9 isolated MySQL/API checks passed.');
+ await applyFile('036_independent_onboarding_fee_dates.sql');console.log('PASS: fee-policy migration can be safely repeated.');console.log('11 isolated MySQL/API checks passed.');
 }catch(error){console.log(JSON.stringify({error:error.code||error.name,message:error.name==='AssertionError'?error.message:'Isolated test failed.'}));process.exitCode=1;}
 finally{if(pool)await pool.end();if(created&&/^coop_comp_test_[a-f0-9]{16}$/.test(schema)){await appPool.query('DROP DATABASE `'+schema+'`');console.log('Synthetic database removed.');}await appPool.end();}})();

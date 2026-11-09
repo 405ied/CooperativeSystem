@@ -78,3 +78,16 @@ test('late assessment uses the period opening date and keeps December at 300',as
  }
 });
 
+
+test('deposit reset supports old, partially migrated and new schemas',async()=>{
+ const {pendingLoanResetSql}=require('../src/services/loanAllocations');
+ for(const [columns,expected] of [
+  [[], ''],
+  [['compassion_loan_payment'],'compassion_loan_payment = 0.00, '],
+  [['loan_allocation_mode'],"loan_allocation_mode = 'combined', "],
+  [['compassion_loan_payment','loan_allocation_mode'],"compassion_loan_payment = 0.00, loan_allocation_mode = 'combined', "]
+ ]) {
+  const connection={query:async sql=>{assert.equal(sql,'SELECT * FROM pending_member_deposits LIMIT 0');return [[],columns.map(name=>({name}))];}};
+  assert.equal(await pendingLoanResetSql(connection),expected);
+ }
+});
