@@ -1438,7 +1438,7 @@ if (
 
             for (
                 const charge of
-                (scheduledAllocation ? [] : onboardingCharges)
+                onboardingCharges
             ) {
 
                 if (
@@ -1590,7 +1590,7 @@ if (
             */
 
             if (
-                !scheduledAllocation && remainingKobo > 0 &&
+                remainingKobo > 0 &&
                 shareCapitalCap > 0
             ) {
 
@@ -1648,6 +1648,12 @@ if (
             | The existing business posting block below consumes this reserve.
             |
             */
+
+            if (execution.compulsoryOnly && remainingKobo > 0) {
+                await connection.rollback();
+                return res.status(409).json({success:false,code:'ALLOCATION_REVIEW_REQUIRED',
+                    message:'Compulsory obligations changed. Recalculate this deposit and ask the member to allocate the remaining balance.'});
+            }
 
             let priorityBusinessInstallments = [];
             let businessPriorityReserveKobo = 0;
@@ -3551,7 +3557,7 @@ router.post("/scheduled-payments/upload", authenticateToken,
                         `, [bankAccountId, row.amount, preview.protectedAmount, preview.distributableAmount,
                             JSON.stringify(preview.allocations), allocationPeriod.allocation_deadline, req.user.userId, row.pendingDepositId]);
                     } else {
-                        await connection.query(`
+                        const [inserted] = await connection.query(`
                             INSERT INTO pending_member_deposits
                                 (member_id, payment_method_id, bank_account_id, payment_date, amount,
                                  protected_amount, distributable_amount, compulsory_allocations,
@@ -3560,7 +3566,11 @@ router.post("/scheduled-payments/upload", authenticateToken,
                         `, [row.member.member_id, methodRows[0].payment_method_id, bankAccountId, paymentDate, row.amount,
                             preview.protectedAmount, preview.distributableAmount, JSON.stringify(preview.allocations),
                             row.externalReference, allocationPeriod.allocation_deadline, req.user.userId]);
+                        row.pendingDepositId = inserted.insertId;
                     }
+                    await connection.query(`UPDATE pending_member_deposits SET status='ready_to_post',member_authorized_at=NULL
+                        WHERE pending_deposit_id=? AND status='awaiting_member' AND distributable_amount=0`,
+                        [row.pendingDepositId]);
                 }
                 await connection.commit();
             } catch (error) {
@@ -3701,13 +3711,13 @@ router.post("/pending-deposits/:pendingDepositId/recalculate", authenticateToken
                 SET protected_amount = ?, distributable_amount = ?, compulsory_allocations = ?,
                     loan_payment = 0.00, ${await pendingLoanResetSql(pool)}business_payment = 0.00,
                     target_savings = 0.00, ordinary_savings = 0.00,
-                    status = 'awaiting_member', member_authorized_at = NULL
+                    status = CASE WHEN ?=0 THEN 'ready_to_post' ELSE 'awaiting_member' END, member_authorized_at = NULL
                 WHERE pending_deposit_id = ? AND status IN ('awaiting_member', 'ready_to_post')
             `, [preview.protectedAmount, preview.distributableAmount,
-                JSON.stringify(preview.allocations), pendingDepositId]);
+                JSON.stringify(preview.allocations), preview.distributableAmount, pendingDepositId]);
             return res.json({
                 success: true,
-                message: `${deposit.membership_no || `Member #${deposit.member_id}`} scheduled deduction recalculated. Please have the member review and authorize the updated allocation.`,
+                message: preview.distributableAmount === 0 ? "All funds cover compulsory obligations. Ready for staff posting; no member allocation is required." : "Deductions recalculated. Please have the member authorize the remaining balance.",
                 protectedAmount: preview.protectedAmount,
                 distributableAmount: preview.distributableAmount
             });
@@ -5241,10 +5251,12 @@ router.post("/pending-deposits", authenticateToken,
             preview.protectedAmount, preview.distributableAmount, JSON.stringify(preview.allocations),
             String(req.body.externalReference || "").trim() || null, allocationPeriod.allocation_deadline, req.user.userId]);
             result = inserted;
+            await connection.query(`UPDATE pending_member_deposits SET status='ready_to_post',member_authorized_at=NULL
+                WHERE pending_deposit_id=? AND distributable_amount=0`,[inserted.insertId]);
             await connection.commit();
         } catch(error) { await connection.rollback(); throw error; }
         finally { connection.release(); }
-        return res.status(201).json({ success: true, message: `Compulsory deductions of NGN ${preview.protectedAmount.toFixed(2)} reserved. NGN ${preview.distributableAmount.toFixed(2)} sent to the member for allocation.`, pendingDepositId: result.insertId, preview });
+        return res.status(201).json({ success: true, message: preview.distributableAmount === 0 ? "All funds reserved for compulsory obligations. Ready for staff posting; no member allocation is required." : `Compulsory deductions of NGN ${preview.protectedAmount.toFixed(2)} reserved. NGN ${preview.distributableAmount.toFixed(2)} sent to the member for allocation.`, pendingDepositId: result.insertId, preview });
     } catch (error) {
         console.error("Pending deposit confirmation error:", error);
         return res.status(500).json({ success: false, message: error.message || "Unable to confirm the deposit." });

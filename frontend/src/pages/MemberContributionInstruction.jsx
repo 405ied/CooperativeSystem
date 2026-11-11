@@ -43,7 +43,7 @@ function MemberContributionInstruction() {
             const standing = standingResponse.data.instruction;
             setInstruction(standing);
             if (standing) setForm(formValues(standing));
-            const pending = depositResponse.data.deposits || [];
+            const pending = (depositResponse.data.deposits || []).filter(deposit => Number(deposit.distributableAmount) > 0);
             setDeposits(pending);
             setAllocations(Object.fromEntries(pending.map((deposit) => [deposit.pendingDepositId,
                 deposit.status === "awaiting_member" && standing

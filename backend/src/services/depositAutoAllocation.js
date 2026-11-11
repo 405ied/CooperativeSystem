@@ -68,7 +68,8 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
         }
         const compulsory=typeof deposit.compulsory_allocations==='string'?JSON.parse(deposit.compulsory_allocations):(deposit.compulsory_allocations||{});
         let plan;
-        const execution={connection};
+        const compulsoryOnly = !automatic && !deposit.member_authorized_at && kobo(deposit.distributable_amount || 0) === 0n;
+        const execution={connection,compulsoryOnly};
         if(automatic)execution.planInstructions=async({availableKobo})=>{
             const balances=await debtBalances(connection,deposit.member_id,deposit.normalized_payment_date);
             plan=allocateDebtFirst(availableKobo,balances.loan,balances.business);
@@ -98,7 +99,7 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
         await connection.query(`UPDATE pending_member_deposits SET status='posted',receipt_id=?,posted_at=NOW()
             WHERE pending_deposit_id=?`,[receipt.receiptId,id]);
         if(automatic)await connection.query("UPDATE receipts SET purpose='Automatic fallback allocation: loan and internal business first' WHERE receipt_id=?",[receipt.receiptId]);
-        const after={policy:automatic?POLICY:null,source:automatic?'system_fallback':'member_authorized',receiptId:receipt.receiptId,journalId:receipt.journalId,
+        const after={policy:automatic?POLICY:null,source:automatic?'system_fallback':compulsoryOnly?'compulsory_only':'member_authorized',receiptId:receipt.receiptId,journalId:receipt.journalId,
             allocation:receipt.allocations,plan:plan?Object.fromEntries(Object.entries(plan).map(([key,value])=>[key,naira(value)])):null};
         await connection.query(`INSERT INTO audit_logs (user_id,action,entity_type,entity_id,before_data,after_data)
             VALUES (?,?, 'pending_member_deposit',?,?,?)`,[actorId,automatic?'auto_allocate_deposit':'finalize_member_deposit',id,JSON.stringify(deposit),JSON.stringify(after)]);
