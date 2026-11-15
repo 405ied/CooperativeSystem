@@ -10,6 +10,15 @@ const ensureMemberObligations = async (connection, { memberId, effectiveDate, us
     );
     if (!members.length) throw new Error("Member not found while initializing obligations.");
 
+    // A historical opening snapshot is not a new admission. Do not invent
+    // onboarding assessments for an existing member when collecting a deposit.
+    // Any explicitly recorded unpaid fees remain available to the posting engine.
+    const [openingBaseline] = await connection.query(`
+        SELECT 1 FROM member_opening_balances ob JOIN members m ON m.member_id=ob.member_id
+        WHERE ob.member_id=? AND ob.status IN ('draft','posted')
+          AND ob.effective_date>=m.joined_date LIMIT 1
+    `, [memberId]);
+    if (!openingBaseline.length) {
     const onboardingSettings = await getCooperativeFeeSettings(connection, members[0].onboarding_date);
     const onboarding = [
         ["registration_fee", onboardingSettings.registration_fee],
@@ -32,6 +41,8 @@ const ensureMemberObligations = async (connection, { memberId, effectiveDate, us
             VALUES (?, ?, ?, 0.00, 'unpaid')
             ON DUPLICATE KEY UPDATE onboarding_charge_id = onboarding_charge_id
         `, [memberId, chargeType, amountDue]);
+    }
+
     }
 
     if (!Number(members[0].effective_on_or_after_joining)) {

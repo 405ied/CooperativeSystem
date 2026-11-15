@@ -52,6 +52,7 @@ test('one-time obligations use admission date, not a later repayment date',async
   const assessments=[];const connection={query:async(sql,params)=>{
    if(sql.includes('FROM members'))return [[{member_id:1,membership_no:'TEST',onboarding_date:admission,effective_on_or_after_joining:1}]];
    if(sql.includes('FROM system_settings'))return [[]];
+   if(sql.includes('SELECT 1 FROM member_opening_balances'))return [[]];
    if(sql.includes('UPDATE member_onboarding_charges')){assessments.push(params[0]);return [{affectedRows:0}];}
    if(sql.includes('INSERT INTO member_onboarding_charges'))return [{affectedRows:1}];
    if(sql.includes('FROM cooperative_periods'))return [[]];
@@ -67,6 +68,7 @@ test('late assessment uses the period opening date and keeps December at 300',as
   const connection={query:async(sql,params)=>{
    if(sql.includes('FROM members'))return [[{member_id:1,membership_no:'TEST',onboarding_date:'2026-11-02',effective_on_or_after_joining:1}]];
    if(sql.includes('FROM system_settings'))return [[]];
+   if(sql.includes('SELECT 1 FROM member_opening_balances'))return [[]];
    if(sql.includes('UPDATE member_onboarding_charges')||sql.includes('INSERT INTO member_onboarding_charges'))return [{affectedRows:0}];
    if(sql.includes('FROM cooperative_periods'))return [[{period_id:1,period_year:year,period_month:month,levy_effective_date:start}]];
    if(sql.includes('FROM member_opening_balances'))return [[]];
@@ -89,5 +91,18 @@ test('deposit reset supports old, partially migrated and new schemas',async()=>{
  ]) {
   const connection={query:async sql=>{assert.equal(sql,'SELECT * FROM pending_member_deposits LIMIT 0');return [[],columns.map(name=>({name}))];}};
   assert.equal(await pendingLoanResetSql(connection),expected);
+ }
+});
+
+test('historical opening imports do not acquire fresh onboarding assessments',async()=>{
+ const {ensureMemberObligations}=require('../src/services/memberObligations');
+ for(const status of ['draft','posted']){
+  const connection={query:async sql=>{
+   if(sql.includes('FROM members'))return [[{member_id:31,onboarding_date:'2016-01-01',effective_on_or_after_joining:1}]];
+   if(sql.includes('SELECT 1 FROM member_opening_balances'))return [[{present:1,status}]];
+   if(sql.includes('FROM cooperative_periods'))return [[]];
+   throw new Error('Opening import must not create or reprice onboarding fees: '+sql);
+  }};
+  await ensureMemberObligations(connection,{memberId:31,effectiveDate:'2026-10-30',userId:1});
  }
 });
