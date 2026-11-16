@@ -1,7 +1,8 @@
+const {planMonthlyDebt}=require("./monthlyDebt");
 const {pendingDepositInstructions} = require('./loanAllocations');
 const {kobo, naira, lockMembers} = require('./shareCapital');
 const {lockDepositPeriod,periodDeadlineSql} = require('./pendingDepositControls');
-const POLICY = Object.freeze({version:2, deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, split:'proportional_outstanding', surplus:'ordinary_savings_after_debts_cleared'});
+const POLICY = Object.freeze({version:3, deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'unpaid_monthly_minimums_first',partialSplit:'proportional_monthly_minimums',split:'remaining_outstanding_after_minimums', surplus:'ordinary_savings_after_debts_cleared'});
 function allocateDebtFirst(available, loan, business) {
     const total = loan + business;
     const applied = available < total ? available : total;
@@ -70,7 +71,11 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
         let plan;
         const compulsoryOnly = !automatic && !deposit.member_authorized_at && kobo(deposit.distributable_amount || 0) === 0n;
         const execution={connection,compulsoryOnly};
-        if(automatic)execution.planInstructions=async({availableKobo})=>{
+        if(automatic)execution.planInstructions=async({availableKobo,monthlyRequirements})=>{
+            if(monthlyRequirements){
+                plan=planMonthlyDebt(monthlyRequirements,availableKobo);
+                return {loanPayment:Number(naira(plan.normalLoanPayment)),compassionLoanPayment:Number(naira(plan.compassionLoanPayment)),loanAllocationMode:"separate",businessPayment:Number(naira(plan.businessPayment)),ordinarySavings:Number(naira(plan.ordinarySavings)),targetSavings:0};
+            }
             const balances=await debtBalances(connection,deposit.member_id,deposit.normalized_payment_date);
             plan=allocateDebtFirst(availableKobo,balances.loan,balances.business);
             return Object.fromEntries(['loanPayment','businessPayment','ordinarySavings','targetSavings'].map(key=>[key,Number(naira(plan[key]))]));

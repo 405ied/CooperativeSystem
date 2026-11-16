@@ -1,3 +1,4 @@
+const {markOnboardingFulfilled}=require("../services/onboardingEligibility");
 const express = require("express");
 const multer = require("multer");
 const XLSX = require("xlsx");
@@ -356,6 +357,7 @@ router.post(
                 );
             }
 
+            if (isExistingMember) await markOnboardingFulfilled(connection,memberId,req.user.userId,'Registered as an existing member with historical onboarding obligations fulfilled.');
             if (!isExistingMember) {
                 await ensureMemberObligations(connection, {
                     memberId,
@@ -752,6 +754,7 @@ router.post(
                     String(data.nextOfKinAddress || "").trim() || null
                 ]);
                 const memberId = memberResult.insertId;
+                await markOnboardingFulfilled(connection,memberId,req.user.userId,'Existing-member batch import; historical onboarding fulfilled.');
                 for (const accountType of accountTypes) {
                     await connection.query(`
                         INSERT INTO member_accounts (member_id, account_type_id, account_no, opened_date, status)

@@ -18,6 +18,16 @@ async function applyFile(name){const text=fs.readFileSync(path.join(base,'sql',n
   "INSERT INTO cooperative_periods VALUES(1,DATE_SUB(CURDATE(),INTERVAL 1 DAY),DATE_ADD(CURDATE(),INTERVAL 4 DAY),'open')",
   "INSERT INTO member_onboarding_charges VALUES(1,1,'registration_fee',1000,1000,'paid')"
  ])await pool.query(sql);
+ for(const sql of [
+ 'CREATE TABLE members(member_id BIGINT PRIMARY KEY) ENGINE=InnoDB','INSERT INTO members VALUES(1)',
+ 'ALTER TABLE cooperative_periods ADD COLUMN period_year INT DEFAULT 2026, ADD COLUMN period_month INT DEFAULT 10',
+ 'CREATE TABLE financing_products(product_id BIGINT PRIMARY KEY,product_code VARCHAR(20)) ENGINE=InnoDB',
+ 'CREATE TABLE financing_accounts(financing_id BIGINT PRIMARY KEY,member_id BIGINT,product_id BIGINT,status VARCHAR(20)) ENGINE=InnoDB',
+ 'CREATE TABLE financing_installments(installment_id BIGINT PRIMARY KEY,financing_id BIGINT,total_due DECIMAL(15,2),amount_paid DECIMAL(15,2),due_date DATE) ENGINE=InnoDB',
+ 'CREATE TABLE business_transactions(business_id BIGINT PRIMARY KEY,member_id BIGINT,business_type VARCHAR(20),status VARCHAR(20)) ENGINE=InnoDB',
+ 'CREATE TABLE business_installments(installment_id BIGINT PRIMARY KEY,business_id BIGINT,amount_due DECIMAL(15,2),amount_paid DECIMAL(15,2),due_date DATE) ENGINE=InnoDB',
+ 'CREATE TABLE member_opening_balances(opening_balance_id BIGINT PRIMARY KEY,member_id BIGINT,status VARCHAR(20),effective_date DATE,normal_loan_outstanding DECIMAL(15,2),compassion_loan_outstanding DECIMAL(15,2),internal_business_outstanding DECIMAL(15,2)) ENGINE=InnoDB'
+ ])await pool.query(sql);
  const {pendingLoanResetSql}=require(base+'/src/services/loanAllocations');
  async function checkReset(){
   const c=await pool.getConnection();

@@ -1,3 +1,6 @@
+const {getMonthlyDebt,allocationIssues}=require("../services/monthlyDebt");
+const {lockMembers,FinancialValidationError}=require("../services/shareCapital");
+const {lockDepositPeriod}=require("../services/pendingDepositControls");
 const {ALLOCATION_FIELDS,allocationValues,loanMode} = require("../services/loanAllocations");
 const {periodDeadlineSql} = require("../services/pendingDepositControls");
 const express = require("express");
@@ -442,15 +445,20 @@ router.get("/contribution-instruction", authenticateMember, async (req, res) => 
 
 router.get("/pending-deposits", authenticateMember, async (req, res) => {
     try {
-        const [rows] = await pool.query(`SELECT pd.*,
+        const [rows] = await pool.query(`SELECT pd.*, DATE_FORMAT(pd.payment_date,'%Y-%m-%d') AS normalized_payment_date,
             UNIX_TIMESTAMP(DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR))*1000 AS automatic_at_ms,
             UNIX_TIMESTAMP(${periodDeadlineSql('cp.end_date')})*1000 AS period_deadline_ms,
             NOW()>=DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR) AS automatic_eligible
             FROM pending_member_deposits pd LEFT JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date WHERE pd.member_id = ?
               AND pd.status IN ('awaiting_member', 'ready_to_post') ORDER BY pd.confirmed_at DESC`,
         [req.member.memberId]);
+        const monthlyById=new Map();
+        for(const row of rows){
+            const date=row.normalized_payment_date;
+            monthlyById.set(row.pending_deposit_id,await getMonthlyDebt(pool,req.member.memberId,date));
+        }
         return res.json({ success: true, deposits: rows.map(row => ({
-            pendingDepositId: row.pending_deposit_id, paymentDate: row.payment_date,
+            monthlyDebt:monthlyById.get(row.pending_deposit_id), pendingDepositId: row.pending_deposit_id, paymentDate: row.payment_date,
             amount: Number(row.amount), protectedAmount: Number(row.protected_amount),
             distributableAmount: Number(row.distributable_amount),
             compulsoryAllocations: row.compulsory_allocations,
@@ -468,35 +476,29 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
 });
 
 router.put("/pending-deposits/:pendingDepositId/allocation", authenticateMember, async (req, res) => {
+    const c=await pool.getConnection();
     try {
-        const id = Number(req.params.pendingDepositId);
-        const fields = ALLOCATION_FIELDS;
-        const values = allocationValues(req.body);
-        const mode = loanMode(req.body);
-        if (!id || fields.some(field => !Number.isFinite(values[field]) || values[field] < 0)) {
-            return res.status(400).json({ success: false, message: "Enter valid allocation amounts of zero or more." });
-        }
-        const [rows] = await pool.query("SELECT amount, distributable_amount, status FROM pending_member_deposits WHERE pending_deposit_id = ? AND member_id = ? LIMIT 1", [id, req.member.memberId]);
-        const deposit = rows[0];
-        if (!deposit) return res.status(404).json({ success: false, message: "Deposit not found." });
-        if (deposit.status !== "awaiting_member") return res.status(409).json({ success: false, message: "This allocation has already been authorized." });
-        const total = Number(fields.reduce((sum, field) => sum + values[field], 0).toFixed(2));
-        if (total <= 0 || total > Number(deposit.distributable_amount) + 0.009) {
-            return res.status(400).json({ success: false, message: "Your allocation must be greater than zero and cannot exceed the balance remaining after compulsory deductions." });
-        }
-        const [authorized] = await pool.query(`UPDATE pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date SET pd.loan_payment = ?, pd.compassion_loan_payment = ?, pd.loan_allocation_mode = ?, pd.business_payment = ?,
-            pd.target_savings = ?, pd.ordinary_savings = ?, pd.status = 'ready_to_post', pd.member_authorized_at = NOW()
-            WHERE pd.pending_deposit_id = ? AND pd.member_id = ? AND pd.status = 'awaiting_member' AND (receipt_id IS NULL OR EXISTS (SELECT 1 FROM receipts r WHERE r.receipt_id=pd.receipt_id AND r.status='reversed'))
-              AND NOW()<DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR)`,
-        [values.loanPayment, values.compassionLoanPayment, mode, values.businessPayment, values.targetSavings, values.ordinarySavings, id, req.member.memberId]);
-        if (!authorized.affectedRows) return res.status(409).json({success:false,message:"The automatic allocation cutoff has been reached or this deposit is already being posted. Refresh your deposits."});
-        return res.json({ success: true, message: "Allocation authorized and returned to the cooperative for final posting." });
-    } catch (error) {
-        if (error.code === "ER_BAD_FIELD_ERROR") return res.status(503).json({success:false,message:"Apply migration 035 before saving separate compassion-loan allocations.",migrationRequired:"035_separate_compassion_allocations.sql"});
-        if (error.status) return res.status(error.status).json({success:false,message:error.message,code:error.code});
-        return res.status(500).json({ success: false, message: "Unable to authorize this allocation." });
-    }
+        const id=Number(req.params.pendingDepositId),values=allocationValues(req.body),mode=loanMode(req.body);
+        if(!Number.isSafeInteger(id)||id<=0)return res.status(400).json({success:false,message:'Choose a valid deposit.'});
+        await c.beginTransaction();await lockMembers(c,[req.member.memberId]);
+        const [[deposit]]=await c.query("SELECT *,DATE_FORMAT(payment_date,'%Y-%m-%d') AS normalized_date FROM pending_member_deposits WHERE pending_deposit_id=? AND member_id=? FOR UPDATE",[id,req.member.memberId]);
+        if(!deposit){await c.rollback();return res.status(404).json({success:false,message:'Deposit not found.'});}
+        if(deposit.status!=='awaiting_member')throw new FinancialValidationError('This deposit is no longer awaiting your allocation.','ALLOCATION_CHANGED');
+        await lockDepositPeriod(c,deposit.normalized_date);
+        const total=ALLOCATION_FIELDS.reduce((s,key)=>s+values[key],0);
+        if(total<=0||total>Number(deposit.distributable_amount)+0.009)throw new FinancialValidationError('Allocate a positive amount within the available balance.','INVALID_ALLOCATION_TOTAL');
+        const requirements=await getMonthlyDebt(c,req.member.memberId,deposit.normalized_date);
+        const compulsory=typeof deposit.compulsory_allocations==='string'?JSON.parse(deposit.compulsory_allocations):deposit.compulsory_allocations||{};
+        const allocations={normalLoan:values.loanPayment+Number(compulsory.normalLoan||0),compassionLoan:values.compassionLoanPayment+Number(compulsory.compassionLoan||0),internalBusiness:values.businessPayment+Number(compulsory.internalBusiness||0),targetSavings:values.targetSavings,ordinarySavings:values.ordinarySavings+Math.max(0,Number(deposit.distributable_amount)-total)};
+        const issues=allocationIssues(requirements,allocations,deposit.distributable_amount,compulsory);
+        if(issues.length){await c.rollback();return res.status(422).json({success:false,code:'MONTHLY_DEBT_MINIMUM',message:issues.join(' '),requirements});}
+        const [authorized]=await c.query(`UPDATE pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date SET pd.loan_payment=?,pd.compassion_loan_payment=?,pd.loan_allocation_mode=?,pd.business_payment=?,pd.target_savings=?,pd.ordinary_savings=?,pd.status='ready_to_post',pd.member_authorized_at=NOW() WHERE pd.pending_deposit_id=? AND pd.member_id=? AND pd.status='awaiting_member' AND (pd.receipt_id IS NULL OR EXISTS(SELECT 1 FROM receipts r WHERE r.receipt_id=pd.receipt_id AND r.status='reversed')) AND NOW()<DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR)`,[values.loanPayment,values.compassionLoanPayment,mode,values.businessPayment,values.targetSavings,values.ordinarySavings,id,req.member.memberId]);
+        if(!authorized.affectedRows)throw new FinancialValidationError('The cutoff has passed or this deposit changed. Refresh your deposits.','ALLOCATION_CHANGED');
+        await c.commit();return res.json({success:true,message:'Allocation authorized. Required debt repayments are included.'});
+    } catch(error){await c.rollback();return res.status(error.status||500).json({success:false,message:error.status?error.message:'Unable to authorize allocation.',code:error.code});}
+    finally{c.release();}
 });
+
 
 router.put("/contribution-instruction", authenticateMember, async (req, res) => {
     try {

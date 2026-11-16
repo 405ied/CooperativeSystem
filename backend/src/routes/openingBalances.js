@@ -1,3 +1,5 @@
+const {CHANNELS}=require("../services/monthlyDebt");
+const {FinancialValidationError}=require("../services/shareCapital");
 const express = require("express");
 const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
@@ -157,4 +159,41 @@ router.post("/members/:memberId/post", authenticateToken, controlRoles, async (r
     } catch (error) { await connection.rollback(); res.status(error.status || 500).json({ success: false, message: error.status ? error.message : "Unable to post opening balances.", code: error.status ? error.code : undefined }); }
     finally { connection.release(); }
 });
+
+router.get('/members/:memberId/repayment-schedules',authenticateToken,controlRoles,async(req,res)=>{
+ try{
+  const id=Number(req.params.memberId);
+  const [[opening]]=await pool.query('SELECT * FROM member_opening_balances WHERE member_id=?',[id]);
+  const [periods]=await pool.query("SELECT period_id,period_name,DATE_FORMAT(start_date,'%Y-%m-%d') AS start_date FROM cooperative_periods WHERE status='open' AND end_date>=CURDATE() ORDER BY start_date");
+  let schedules=[],schemaReady=true;
+  try{[schedules]=await pool.query('SELECT * FROM opening_debt_schedules WHERE member_id=?',[id]);}catch(e){if(e.code!=='ER_NO_SUCH_TABLE')throw e;schemaReady=false;}
+  const [paid]=await pool.query('SELECT liability_type,SUM(amount) AS amount FROM member_opening_liability_repayments WHERE member_id=? AND reversed_at IS NULL GROUP BY liability_type',[id]);
+  const totals=Object.fromEntries(paid.map(x=>[x.liability_type,Number(x.amount)]));
+  const debts=CHANNELS.map(([type,, ,column,label])=>({type,label,outstanding:Math.max(0,Number(opening?.[column]||0)-Number(totals[type]||0))}));
+  return res.json({success:true,schemaReady,schedules,periods,debts});
+ }catch(e){return res.status(500).json({success:false,message:'Unable to load repayment schedules.'});}
+});
+router.put('/members/:memberId/repayment-schedules/:type',authenticateToken,controlRoles,async(req,res)=>{
+ const c=await pool.getConnection();
+ try{
+  const id=Number(req.params.memberId),type=req.params.type,channel=CHANNELS.find(x=>x[0]===type);
+  const months=Number(req.body.remainingMonths),periodId=Number(req.body.firstPeriodId),reason=String(req.body.reason||'').trim();
+  if(!channel||!Number.isInteger(months)||months<1||months>600||!Number.isSafeInteger(periodId)||reason.length<5||reason.length>500)return res.status(400).json({success:false,message:'Enter 1–600 remaining monthly payments, an open first period and a supporting reason.'});
+  await c.beginTransaction();await lockMembers(c,[id]);
+  const [[opening]]=await c.query("SELECT * FROM member_opening_balances WHERE member_id=? AND status='posted' FOR UPDATE",[id]);
+  if(!opening)throw new FinancialValidationError('Post the verified opening balance before setting its repayment terms.','OPENING_NOT_POSTED');
+  const [[period]]=await c.query("SELECT period_id FROM cooperative_periods WHERE period_id=? AND status='open' AND end_date>=CURDATE() FOR UPDATE",[periodId]);
+  if(!period)throw new FinancialValidationError('The first repayment period must be open.','PERIOD_CLOSED');
+  const [[paid]]=await c.query("SELECT COALESCE(SUM(amount),0) AS total FROM member_opening_liability_repayments WHERE opening_balance_id=? AND liability_type=? AND reversed_at IS NULL",[opening.opening_balance_id,type]);
+  const principal=kobo(opening[channel[3]])-kobo(paid.total);if(principal<=0n)throw new FinancialValidationError('There is no outstanding balance for this debt.','NO_OUTSTANDING_DEBT');
+  const [[before]]=await c.query('SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? AND liability_type=? FOR UPDATE',[opening.opening_balance_id,type]);
+  if(Number(req.body.version||0)!==Number(before?.version||0))throw new FinancialValidationError('The schedule changed. Reload before saving.','SCHEDULE_CHANGED');
+  await c.query(`INSERT INTO opening_debt_schedules(opening_balance_id,member_id,liability_type,principal_at_start,repaid_at_start,remaining_months,first_period_id,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE principal_at_start=VALUES(principal_at_start),repaid_at_start=VALUES(repaid_at_start),remaining_months=VALUES(remaining_months),first_period_id=VALUES(first_period_id),updated_by=VALUES(updated_by),version=version+1`,[opening.opening_balance_id,id,type,naira(principal),paid.total,months,periodId,req.user.userId,req.user.userId]);
+  const [[after]]=await c.query('SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? AND liability_type=?',[opening.opening_balance_id,type]);
+  await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,before_data,after_data) VALUES(?,'set_opening_debt_schedule','member',?,?,?)",[req.user.userId,id,JSON.stringify(before||null),JSON.stringify({schedule:after,reason})]);
+  await c.commit();return res.json({success:true,message:'Repayment term saved. Outstanding debt is unchanged. Recheck unposted allocations against the new term.',schedule:after,monthlyMinimum:Number(naira((principal+BigInt(months)-1n)/BigInt(months)))});
+ }catch(e){await c.rollback();return res.status(e.code==='ER_NO_SUCH_TABLE'?503:e.status||500).json({success:false,message:e.code==='ER_NO_SUCH_TABLE'?'Install repayment-schedule migration 037 first.':e.status?e.message:'Unable to save repayment terms.'});}
+ finally{c.release();}
+});
+
 module.exports = router;

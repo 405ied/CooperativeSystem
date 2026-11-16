@@ -52,6 +52,7 @@ test('one-time obligations use admission date, not a later repayment date',async
   const assessments=[];const connection={query:async(sql,params)=>{
    if(sql.includes('FROM members'))return [[{member_id:1,membership_no:'TEST',onboarding_date:admission,effective_on_or_after_joining:1}]];
    if(sql.includes('FROM system_settings'))return [[]];
+   if(sql.includes('FROM audit_logs'))return [[]];
    if(sql.includes('SELECT 1 FROM member_opening_balances'))return [[]];
    if(sql.includes('UPDATE member_onboarding_charges')){assessments.push(params[0]);return [{affectedRows:0}];}
    if(sql.includes('INSERT INTO member_onboarding_charges'))return [{affectedRows:1}];
@@ -68,6 +69,7 @@ test('late assessment uses the period opening date and keeps December at 300',as
   const connection={query:async(sql,params)=>{
    if(sql.includes('FROM members'))return [[{member_id:1,membership_no:'TEST',onboarding_date:'2026-11-02',effective_on_or_after_joining:1}]];
    if(sql.includes('FROM system_settings'))return [[]];
+   if(sql.includes('FROM audit_logs'))return [[]];
    if(sql.includes('SELECT 1 FROM member_opening_balances'))return [[]];
    if(sql.includes('UPDATE member_onboarding_charges')||sql.includes('INSERT INTO member_onboarding_charges'))return [{affectedRows:0}];
    if(sql.includes('FROM cooperative_periods'))return [[{period_id:1,period_year:year,period_month:month,levy_effective_date:start}]];
@@ -105,4 +107,28 @@ test('historical opening imports do not acquire fresh onboarding assessments',as
   }};
   await ensureMemberObligations(connection,{memberId:31,effectiveDate:'2026-10-30',userId:1});
  }
+});
+
+test('fulfilled existing member without any opening balance never receives onboarding fees',async()=>{
+ const {ensureMemberObligations}=require('../src/services/memberObligations');
+ const c={query:async(sql)=>{
+  if(sql.includes('FROM members'))return [[{member_id:100,onboarding_date:'2026-11-08',effective_on_or_after_joining:1}]];
+  if(sql.includes('SELECT 1 FROM member_opening_balances'))return [[]];
+  if(sql.includes('FROM audit_logs'))return [[{fulfilled:1}]];
+  if(sql.includes('FROM cooperative_periods'))return [[]];
+  throw new Error('Fulfilled member must not be assessed: '+sql);
+ }};
+ await ensureMemberObligations(c,{memberId:100,effectiveDate:'2026-11-16',userId:1});
+});
+
+test('onboarding fulfillment is explicit and idempotent; unmarked future members remain eligible',async()=>{
+ const {onboardingFulfilled,markOnboardingFulfilled}=require('../src/services/onboardingEligibility');
+ const fulfilled=new Set([20]);let writes=0;
+ const c={query:async(sql,params)=>{
+  if(sql.startsWith('SELECT 1'))return [fulfilled.has(params[0])?[{found:1}]:[]];
+  assert.ok(sql.startsWith('INSERT INTO audit_logs'));writes++;fulfilled.add(params[1]);return [{affectedRows:1}];
+ }};
+ assert.equal(await onboardingFulfilled(c,20),true);assert.equal(await onboardingFulfilled(c,129),false);
+ await markOnboardingFulfilled(c,130,1,'Existing-member import');await markOnboardingFulfilled(c,130,1,'Repeat import');
+ assert.equal(writes,1);assert.equal(await onboardingFulfilled(c,130),true);assert.equal(await onboardingFulfilled(c,129),false);
 });

@@ -1,3 +1,4 @@
+const {onboardingFulfilled,markOnboardingFulfilled}=require("../services/onboardingEligibility");
 const { postLedgerEntries, validateOpeningShares } = require("../services/shareCapital");
 const express = require("express");
 const pool = require("../db");
@@ -490,6 +491,7 @@ router.post("/exit-requests/:requestId/convert-retirement", authenticateToken, r
             source.next_of_kin_name, source.next_of_kin_relationship, source.next_of_kin_phone,
             source.next_of_kin_email, source.next_of_kin_address, source.profile_photo_storage_key]);
         const retiredMemberId = newMember.insertId;
+        if(await onboardingFulfilled(connection,source.member_id)) await markOnboardingFulfilled(connection,retiredMemberId,req.user.userId,'Onboarding fulfillment carried forward from retired member profile '+source.member_id);
         const [transfer] = await connection.query(`INSERT INTO member_profile_transfers
             (exit_request_id, former_member_id, retired_member_id, former_membership_no,
              retired_membership_no, transfer_snapshot, transferred_by)

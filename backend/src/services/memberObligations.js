@@ -1,3 +1,4 @@
+const {onboardingFulfilled}=require("./onboardingEligibility");
 const { getCooperativeFeeSettings } = require("./feeSettings");
 const { isBeforeOrInOpeningBalanceMonth } = require("./openingBalanceBaseline");
 
@@ -18,7 +19,7 @@ const ensureMemberObligations = async (connection, { memberId, effectiveDate, us
         WHERE ob.member_id=? AND ob.status IN ('draft','posted')
           AND ob.effective_date>=m.joined_date LIMIT 1
     `, [memberId]);
-    if (!openingBaseline.length) {
+    if (!openingBaseline.length && !await onboardingFulfilled(connection,memberId)) {
     const onboardingSettings = await getCooperativeFeeSettings(connection, members[0].onboarding_date);
     const onboarding = [
         ["registration_fee", onboardingSettings.registration_fee],

@@ -1,3 +1,5 @@
+const {getMonthlyDebt,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
+const {onboardingFulfilled}=require("../services/onboardingEligibility");
 const {loanMode,loanBudgets,loanAllocationIssues,pendingDepositInstructions,pendingLoanResetSql} = require("../services/loanAllocations");
 const {lockDepositPeriod,periodDeadlineSql} = require("../services/pendingDepositControls");
 const { postLedgerEntries, lockMembers, shareBalance } = require("../services/shareCapital");
@@ -1331,7 +1333,7 @@ if (
             |
             */
 
-            const [onboardingCharges] =
+            const [onboardingCharges] = await onboardingFulfilled(connection,memberId) ? [[]] :
                 await connection.query(
                     `
                     SELECT
@@ -1655,6 +1657,8 @@ if (
                     message:'Compulsory obligations changed. Recalculate this deposit and ask the member to allocate the remaining balance.'});
             }
 
+            const monthlyRequirements=await getMonthlyDebt(connection,memberId,paymentDate);
+            const monthlyAvailable=toNaira(remainingKobo);
             let priorityBusinessInstallments = [];
             let businessPriorityReserveKobo = 0;
 
@@ -2430,7 +2434,7 @@ if (
             */
 
             if (execution.planInstructions) {
-                instructions = await execution.planInstructions({ connection, availableKobo: BigInt(remainingKobo) });
+                instructions = await execution.planInstructions({ connection, availableKobo: BigInt(remainingKobo),monthlyRequirements });
             }
 
             for (const loanBudget of loanBudgets(instructions)) {
@@ -3254,6 +3258,10 @@ if (
                 );
             }
 
+            const monthlyIssues=monthlyAllocationIssues(monthlyRequirements,allocations,monthlyAvailable);
+            if(!req.body.previewOnly && monthlyIssues.length){
+                await connection.rollback();return res.status(422).json({success:false,code:'MONTHLY_DEBT_MINIMUM',message:monthlyIssues.join(' '),requirements:monthlyRequirements});
+            }
             if (req.body.requireRequestedAllocations === true) {
                 const requestedBusiness = Number(instructions.businessPayment || 0);
                 const appliedBusiness = Number(allocations.internalBusiness || 0);
@@ -3273,7 +3281,7 @@ if (
                 const distributableAmount = Number((allocations.targetSavings + allocations.ordinarySavings).toFixed(2));
                 const protectedAmount = Number((receivedAmount - distributableAmount).toFixed(2));
                 await connection.rollback();
-                return res.json({ success: true, preview: { protectedAmount, distributableAmount, allocations } });
+                return res.json({ success: true, preview: { protectedAmount, distributableAmount, allocations,monthlyDebt:monthlyRequirements,monthlyDebtIssues:monthlyIssues } });
             }
 
             /*
@@ -5343,7 +5351,7 @@ router.post("/pending-deposits/:pendingDepositId/preview-allocation", authentica
                 targetSavings: Number(allocations.targetSavings || 0),
                 ordinarySavings: Number(allocations.ordinarySavings || 0)
             };
-            const issues = loanAllocationIssues(fullInstructions, allocations);
+            const issues = [...loanAllocationIssues(fullInstructions, allocations),...(previewBody.preview.monthlyDebtIssues||[])];
 
             if (applied.businessPayment + 0.009 < requested.businessPayment) issues.push(`Internal business repayment requested ${requested.businessPayment.toFixed(2)} but only ${applied.businessPayment.toFixed(2)} can be applied.`);
             if (applied.targetSavings + 0.009 < requested.targetSavings) issues.push(`Iléya or Ramadan savings requested ${requested.targetSavings.toFixed(2)} but only ${applied.targetSavings.toFixed(2)} can be applied.`);

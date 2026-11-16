@@ -1,0 +1,3 @@
+const fs=require('node:fs'),path=require('node:path');require('dotenv').config({path:path.join(__dirname,'.env'),quiet:true});const pool=require('./src/db');
+(async()=>{try{if(!process.argv.includes('--apply')){console.log('Inspection only. Migration 037 creates opening_debt_schedules. It does not change debts, set any repayment terms, or post funds. Run with --apply to install it before publishing the new backend.');return;}
+await pool.query(fs.readFileSync(path.join(__dirname,'sql/037_opening_debt_schedules.sql'),'utf8'));console.log('Repayment schedule table installed. No member debts, terms or financial postings changed.');}catch(e){console.log('Migration failed: '+(e.code||e.name));process.exitCode=1;}finally{await pool.end()}})();

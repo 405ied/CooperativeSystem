@@ -12,10 +12,12 @@ try{
  };
  var post=require(routerPath).postMemberPayment;
 }finally{Module._load=load;}
-async function preview({amount=10400,shares=0,charges=true,compulsoryOnly=false,method='BANK_SCHEDULE',override=false,leviesPaid=false}={}){
+async function preview({amount=10400,shares=0,charges=true,compulsoryOnly=false,method='BANK_SCHEDULE',override=false,leviesPaid=false,fulfilled=false,monthly=false,final=false}={}){
  state={shares,entries:[]};let code=200,body,rolledBack=false;
  const c={rollback:async()=>{rolledBack=true;},release(){},query:async(sql,params=[])=>{
   const q=sql.replace(/\s+/g,' ');
+  if(q.includes('FROM audit_logs'))return [fulfilled?[{fulfilled:1}]:[]];
+  if(monthly && q.includes('FROM financing_installments'))return [[{product_code:'QH-001',outstanding:100,minimum_due:100}]];
   if(q.includes('FROM members'))return [[{member_id:1,membership_no:'TEST',status:'active'}]];
   if(q.includes('FROM payment_methods'))return [[{payment_method_id:1,code:method}]];
   if(q.includes('FROM bank_accounts'))return [[{coa_account_id:100}]];
@@ -28,7 +30,7 @@ async function preview({amount=10400,shares=0,charges=true,compulsoryOnly=false,
   if(q.trim().startsWith('SELECT'))return [[]];
   return [{insertId:1,affectedRows:1}];
  }};
- await post({user:{userId:1},body:{memberId:1,paymentMethodId:1,bankAccountId:1,paymentDate:'2026-11-02',externalReference:'SYNTHETIC',totalAmount:amount,instructions:{},disableStandingInstruction:true,scheduledAllocationOverride:override,previewOnly:true}}, {status(n){code=n;return this},json(x){body=x;return this}}, {connection:c,compulsoryOnly});
+ await post({user:{userId:1},body:{memberId:1,paymentMethodId:1,bankAccountId:1,paymentDate:'2026-11-02',externalReference:'SYNTHETIC',totalAmount:amount,instructions:{},disableStandingInstruction:true,scheduledAllocationOverride:override,previewOnly:!final}}, {status(n){code=n;return this},json(x){body=x;return this}}, {connection:c,compulsoryOnly});
  assert.equal(rolledBack,true);return {code,body,entries:state.entries};
 }
 test('scheduled new member pays levies, all onboarding fees, then shares with no discretionary balance',async()=>{
@@ -40,3 +42,15 @@ test('small deposit partially pays registration before shares or savings',async(
 test('subsequent payment tops up shares cumulatively before offering a remainder',async()=>{const {body}=await preview({amount:16000,shares:5050,charges:false,leviesPaid:true});assert.equal(body.preview.allocations.shares,14950);assert.equal(body.preview.distributableAmount,1050);});
 test('member with full shares may allocate the remainder',async()=>{const {body}=await preview({shares:20000,charges:false});assert.equal(body.preview.allocations.shares,0);assert.equal(body.preview.distributableAmount,10050);});
 test('compulsory-only posting rejects stale calculation that would create unauthorized savings',async()=>{const {code,body}=await preview({shares:20000,charges:false,compulsoryOnly:true});assert.equal(code,409);assert.equal(body.code,'ALLOCATION_REVIEW_REQUIRED');});
+
+test('fulfilled existing member cannot be charged stale onboarding rows at posting',async()=>{
+ const {code,body}=await preview({shares:20000,charges:true,fulfilled:true});
+ assert.equal(code,200);const a=body.preview.allocations;
+ assert.equal(a.registrationFee,0);assert.equal(a.bylawFee,0);assert.equal(a.passbookFee,0);
+ assert.equal(a.ordinarySavings,10050);
+});
+
+test('staff posting cannot bypass unpaid monthly debt minimums with a savings allocation',async()=>{
+ const {code,body}=await preview({shares:20000,charges:false,monthly:true,final:true});
+ assert.equal(code,422);assert.equal(body.code,'MONTHLY_DEBT_MINIMUM');
+});
