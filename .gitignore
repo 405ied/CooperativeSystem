@@ -12,3 +12,5 @@
 
 !backend/sql/035_separate_compassion_allocations.sql
 !backend/sql/036_independent_onboarding_fee_dates.sql
+
+!backend/sql/037_opening_debt_schedules.sql

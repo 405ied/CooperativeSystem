@@ -1,3 +1,4 @@
+import {memberDebtIssues} from "../utils/debtMinimums.mjs";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import memberApi from "../api/memberApi";
@@ -71,6 +72,7 @@ function MemberContributionInstruction() {
         event.preventDefault(); if (!allocationSupported) return; setSaving(true); setError(""); setSuccess("");
         try {
             const allocation = allocations[deposit.pendingDepositId] || empty;
+            const debtIssues=memberDebtIssues(deposit,allocation);if(debtIssues.length){setError(debtIssues.join(' '));return;}
             const payload = { ...Object.fromEntries(Object.entries(allocation).map(([key, value]) => [key, Number(value || 0)])), loanAllocationMode: "separate" };
             const { data } = await memberApi.put(`/pending-deposits/${deposit.pendingDepositId}/allocation`, payload);
             setSuccess(data.message); await load();
@@ -86,15 +88,16 @@ function MemberContributionInstruction() {
                 {!loading && !deposits.length && <p className="member-empty-state">You have no confirmed deposit awaiting allocation.</p>}
                 <div className="member-pending-deposits">{deposits.map((deposit) => {
                     const allocation = allocations[deposit.pendingDepositId] || empty;
+                    const debtIssues=memberDebtIssues(deposit,allocation);
                     const allocated = Object.values(allocation).reduce((sum, value) => sum + Number(value || 0), 0);
                     const locked = deposit.status !== "awaiting_member" || deposit.automaticEligible || !allocationSupported;
                     return <form key={deposit.pendingDepositId} className="member-deposit-card" onSubmit={(event) => authorizeDeposit(event, deposit)}>
                         <p>Automatic-allocation cutoff: {new Date(deposit.automaticAllocationAt).toLocaleString("en-NG",{timeZone:"Africa/Lagos"})} (Nigeria time). {deposit.automaticEligible && deposit.status === "awaiting_member" ? "This deposit is queued for automatic allocation." : ""}</p><div className="member-deposit-heading"><div><strong>{money(deposit.distributableAmount)}</strong><span>Available from {money(deposit.amount)} received · {String(deposit.paymentDate).slice(0, 10)}{deposit.externalReference ? ` · ${deposit.externalReference}` : ""}</span></div><span className={`status-badge ${deposit.status}`}>{deposit.status === "ready_to_post" ? "Member authorized · awaiting posting" : deposit.automaticEligible ? "Queued for automatic allocation" : "Your allocation required"}</span></div>
                         <div className="member-protected-summary"><div><span>Compulsory deductions reserved</span><strong>{money(deposit.protectedAmount)}</strong></div>{Object.entries(deposit.compulsoryAllocations || {}).filter(([key, value]) => !["ordinarySavings", "targetSavings"].includes(key) && Number(value) > 0).map(([key, value]) => <small key={key}>{key.replace(/([A-Z])/g, " $1").replace(/^./, letter => letter.toUpperCase())}: {money(value)}</small>)}</div>
-                        <div className="member-deposit-allocation"><AllocationFields form={allocation} onChange={(event) => changeDeposit(deposit.pendingDepositId, event)} disabled={locked || saving} legacyCombined={deposit.status === "ready_to_post" && deposit.loanAllocationMode === "combined"} /></div>
+                        <div className="member-rule-note"><strong>Unpaid monthly debt minimums</strong>{deposit.monthlyDebt&&<p>Normal loan: {money(deposit.monthlyDebt.minimums.normalLoan)} · Compassion loan: {money(deposit.monthlyDebt.minimums.compassionLoan)} · Internal business: {money(deposit.monthlyDebt.minimums.internalBusiness)}</p>}<p>These include any carried shortfall. Posted payments already count. Where this deposit is insufficient, allocate all available funds to the indicated debts.</p>{debtIssues.map((issue,index)=><p key={index} role="alert">{issue}</p>)}</div><div className="member-deposit-allocation"><AllocationFields form={allocation} onChange={(event) => changeDeposit(deposit.pendingDepositId, event)} disabled={locked || saving} legacyCombined={deposit.status === "ready_to_post" && deposit.loanAllocationMode === "combined"} /></div>
                         <div className="member-loan-estimate"><span>Remainder allocated now</span><strong>{money(allocated)} of {money(deposit.distributableAmount)}</strong></div>
                         <p className="member-rule-note">The compulsory amount shown above has already been reserved by the cooperative. Any part of the remainder you leave unused goes to Ordinary Savings.</p>
-                        {!locked && <button className="member-primary-button" disabled={saving || allocated <= 0 || allocated > deposit.distributableAmount}>{saving ? "Authorizing..." : "Authorize this remainder"}</button>}
+                        {!locked && <button className="member-primary-button" disabled={saving || debtIssues.length > 0 || allocated <= 0 || allocated > deposit.distributableAmount}>{saving ? "Authorizing..." : "Authorize this remainder"}</button>}
                     </form>;
                 })}</div>
             </section>
