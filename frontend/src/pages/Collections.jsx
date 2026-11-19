@@ -43,6 +43,7 @@ function Collections() {
     const [finalizingId, setFinalizingId] = useState(null);
     const [recalculatingDepositId, setRecalculatingDepositId] = useState(null);
     const [previewingDepositId, setPreviewingDepositId] = useState(null);
+    const [preparingAutomaticId,setPreparingAutomaticId]=useState(null);
     const [allocationPreviews, setAllocationPreviews] = useState({});
     const [receipts, setReceipts] = useState([]);
     const [receiptSearch, setReceiptSearch] = useState("");
@@ -552,12 +553,12 @@ function Collections() {
         try {
             const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/finalize`);
             setResult(data.receipt);
-            setSuccess("Member allocation posted successfully. The receipt is ready.");
+            setSuccess("Reviewed allocation posted successfully. The receipt is ready.");
             setAllocationPreviews((current) => { const next = { ...current }; delete next[pendingDepositId]; return next; });
             await loadPage();
         } catch (requestError) {
             setError(requestError.response?.data?.message || "Unable to post this allocated deposit.");
-            if (requestError.response?.data?.code === "ALLOCATION_MISMATCH") {
+            if (["ALLOCATION_MISMATCH","AUTO_ALLOCATION_CHANGED","AUTO_REVIEW_REQUIRED","MONTHLY_DEBT_MINIMUM"].includes(requestError.response?.data?.code)) {
                 setAllocationPreviews((current) => { const next = { ...current }; delete next[pendingDepositId]; return next; });
                 await loadPage();
             }
@@ -577,6 +578,14 @@ function Collections() {
         } finally {
             setPreviewingDepositId(null);
         }
+    };
+
+    const prepareAutomaticDeposit=async(id)=>{
+        setPreparingAutomaticId(id);setError('');setSuccess('');
+        try{const {data}=await api.post(`/collections/pending-deposits/${id}/prepare-automatic-allocation`);
+            await loadPage();setSuccess(data.message);await previewDepositAllocation(id);
+        }catch(e){setError(e.response?.data?.message||'Unable to prepare this automatic allocation. Check the repayment terms.');}
+        finally{setPreparingAutomaticId(null);}
     };
 
     const recalculateDeposit = async (pendingDepositId) => {
@@ -1083,18 +1092,19 @@ function Collections() {
                     return <article key={deposit.pendingDepositId}>
                         <div className="pending-deposit-row">
                             <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
-                            <div><strong>{money(deposit.amount)}</strong><span>{money(deposit.protectedAmount)} compulsory · {money(deposit.distributableAmount)} member allocation</span><span>{deposit.status === "ready_to_post" ? (Number(deposit.distributableAmount) === 0 ? "Compulsory only - ready to post" : "Member authorized") : deposit.status === "processing" ? "Posting in progress" : deposit.automaticReviewRequired ? "Automatic allocation needs staff review" : deposit.automaticEligible ? "Queued for automatic allocation" : "Awaiting member"}</span><span>Automatic allocation from {new Date(deposit.automaticAllocationAt).toLocaleString("en-NG",{timeZone:"Africa/Lagos"})} (Nigeria time)</span></div>
+                            <div><strong>{money(deposit.amount)}</strong><span>{money(deposit.protectedAmount)} compulsory · {money(deposit.distributableAmount)} member allocation</span><span>{deposit.status === "ready_to_post" ? (deposit.automaticPrepared ? "Automatic allocation ready for staff review" : Number(deposit.distributableAmount) === 0 ? "Compulsory only - ready to post" : "Member authorized") : deposit.status === "processing" ? "Posting in progress" : deposit.automaticReviewRequired ? "Automatic allocation needs staff review" : deposit.automaticEligible ? "Eligible - allocation not yet prepared" : "Awaiting member"}</span><span>Automatic allocation from {new Date(deposit.automaticAllocationAt).toLocaleString("en-NG",{timeZone:"Africa/Lagos"})} (Nigeria time)</span></div>
                             <div className="report-actions">
+                                {deposit.status==='awaiting_member'&&deposit.automaticEligible&&<button type="button" className="table-action-button" disabled={preparingAutomaticId===deposit.pendingDepositId} onClick={()=>prepareAutomaticDeposit(deposit.pendingDepositId)}>{preparingAutomaticId===deposit.pendingDepositId?'Preparing…':'Prepare automatic allocation'}</button>}
                                 {['awaiting_member', 'ready_to_post'].includes(deposit.status) && <button type="button" className="table-action-button" disabled={recalculatingDepositId === deposit.pendingDepositId} onClick={() => recalculateDeposit(deposit.pendingDepositId)}>{recalculatingDepositId === deposit.pendingDepositId ? "Recalculating..." : "Recalculate"}</button>}
                                 {deposit.status === "ready_to_post" && <button type="button" className="table-action-button" disabled={previewingDepositId === deposit.pendingDepositId} onClick={() => previewDepositAllocation(deposit.pendingDepositId)}>{previewingDepositId === deposit.pendingDepositId ? "Previewing..." : "Preview allocation"}</button>}
-                                <button type="button" className="primary-button" disabled={deposit.status !== "ready_to_post" || !allocationPreview?.valid || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>
+                                {deposit.status==='ready_to_post'&&<button type="button" className="primary-button" disabled={!allocationPreview?.valid || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>}
                             </div>
                         </div>
                         {allocationPreview && <div className={`pending-deposit-preview ${allocationPreview.valid ? "valid" : "invalid"}`}>
-                            <strong>{allocationPreview.valid ? "Preview: allocation can be posted" : "Preview: member correction needed"}</strong>
+                            <strong>{allocationPreview.valid ? "Preview: allocation can be posted" : "Preview: staff review needed"}</strong>
                             <span>Compulsory deductions: {money(allocationPreview.compulsoryAmount)} · Available for member allocation: {money(allocationPreview.distributableAmount)}</span>
                             <div className="allocation-preview-columns">
-                                <div><b>Member requested</b>{Object.entries(allocationPreview.requested || {}).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
+                                <div><b>{deposit.automaticPrepared?"Automatic allocation plan":"Member requested"}</b>{Object.entries(allocationPreview.requested || {}).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
                                 <div><b>Calculated posting</b>{Object.entries(allocationPreview.applied || {}).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
                             </div>
                             {allocationPreview.issues?.map((issue) => <small key={issue}>{issue}</small>)}

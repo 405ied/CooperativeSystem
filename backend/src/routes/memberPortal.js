@@ -1,3 +1,4 @@
+const {isAutomaticPrepared}=require("../services/automaticReview");
 const {getMonthlyDebt,allocationIssues}=require("../services/monthlyDebt");
 const {lockMembers,FinancialValidationError}=require("../services/shareCapital");
 const {lockDepositPeriod}=require("../services/pendingDepositControls");
@@ -452,13 +453,14 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
             FROM pending_member_deposits pd LEFT JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date WHERE pd.member_id = ?
               AND pd.status IN ('awaiting_member', 'ready_to_post') ORDER BY pd.confirmed_at DESC`,
         [req.member.memberId]);
+        const preparedById=new Map();for(const row of rows)preparedById.set(row.pending_deposit_id,await isAutomaticPrepared(pool,row));
         const monthlyById=new Map();
         for(const row of rows){
             const date=row.normalized_payment_date;
             monthlyById.set(row.pending_deposit_id,await getMonthlyDebt(pool,req.member.memberId,date));
         }
         return res.json({ success: true, deposits: rows.map(row => ({
-            monthlyDebt:monthlyById.get(row.pending_deposit_id), pendingDepositId: row.pending_deposit_id, paymentDate: row.payment_date,
+            automaticPrepared:preparedById.get(row.pending_deposit_id),monthlyDebt:monthlyById.get(row.pending_deposit_id), pendingDepositId: row.pending_deposit_id, paymentDate: row.payment_date,
             amount: Number(row.amount), protectedAmount: Number(row.protected_amount),
             distributableAmount: Number(row.distributable_amount),
             compulsoryAllocations: row.compulsory_allocations,

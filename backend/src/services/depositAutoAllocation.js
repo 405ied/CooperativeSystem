@@ -1,8 +1,9 @@
+const {allocationDigest,isAutomaticPrepared}=require("./automaticReview");
 const {planMonthlyDebt}=require("./monthlyDebt");
 const {pendingDepositInstructions} = require('./loanAllocations');
 const {kobo, naira, lockMembers} = require('./shareCapital');
 const {lockDepositPeriod,periodDeadlineSql} = require('./pendingDepositControls');
-const POLICY = Object.freeze({version:3, deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'unpaid_monthly_minimums_first',partialSplit:'proportional_monthly_minimums',split:'remaining_outstanding_after_minimums', surplus:'ordinary_savings_after_debts_cleared'});
+const POLICY = Object.freeze({version:4,review:'staff_final_post_required', deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'unpaid_monthly_minimums_first',partialSplit:'proportional_monthly_minimums',split:'remaining_outstanding_after_minimums', surplus:'ordinary_savings_after_debts_cleared'});
 function allocateDebtFirst(available, loan, business) {
     const total = loan + business;
     const applied = available < total ? available : total;
@@ -50,6 +51,9 @@ async function debtBalances(connection, memberId, paymentDate) {
 async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=false,dryRun=false}) {
     const connection=await pool.getConnection();
     try {
+        // Owner lookup precedes the member lock; later reads must see a
+        // transaction that committed while we were waiting for that lock.
+        await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         await connection.beginTransaction();
         const [owners]=await connection.query("SELECT member_id,DATE_FORMAT(payment_date,'%Y-%m-%d') AS payment_date FROM pending_member_deposits WHERE pending_deposit_id=?",[id]);
         if(!owners.length){await connection.rollback();return {skipped:true,reason:'not_found'};}
@@ -67,13 +71,16 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
             const [[linked]]=await connection.query('SELECT status FROM receipts WHERE receipt_id=? FOR UPDATE',[deposit.receipt_id]);
             if(!linked || linked.status!=='reversed'){const error=new Error('A linked receipt already exists; review this deposit before posting.');error.code='EXISTING_RECEIPT';throw error;}
         }
+        const automaticPrepared = !automatic && await isAutomaticPrepared(connection,deposit);
+        if(!automatic && !deposit.member_authorized_at && kobo(deposit.distributable_amount||0)>0n && !automaticPrepared){const e=new Error('This automatic allocation changed or has no valid preparation record. Prepare it again before final posting.');e.code='AUTO_REVIEW_REQUIRED';e.status=409;throw e;}
         const compulsory=typeof deposit.compulsory_allocations==='string'?JSON.parse(deposit.compulsory_allocations):(deposit.compulsory_allocations||{});
         let plan;
         const compulsoryOnly = !automatic && !deposit.member_authorized_at && kobo(deposit.distributable_amount || 0) === 0n;
         const execution={connection,compulsoryOnly};
-        if(automatic)execution.planInstructions=async({availableKobo,monthlyRequirements})=>{
+        if(automatic||automaticPrepared)execution.planInstructions=async({availableKobo,monthlyRequirements})=>{
             if(monthlyRequirements){
                 plan=planMonthlyDebt(monthlyRequirements,availableKobo);
+                if(automaticPrepared && (plan.normalLoanPayment!==kobo(deposit.loan_payment)||plan.compassionLoanPayment!==kobo(deposit.compassion_loan_payment||0)||plan.businessPayment!==kobo(deposit.business_payment)||plan.ordinarySavings!==kobo(deposit.ordinary_savings))){const e=new Error('The automatic allocation changed with current balances. Recalculate, then prepare and review it again.');e.code='AUTO_ALLOCATION_CHANGED';e.status=409;throw e;}
                 return {loanPayment:Number(naira(plan.normalLoanPayment)),compassionLoanPayment:Number(naira(plan.compassionLoanPayment)),loanAllocationMode:"separate",businessPayment:Number(naira(plan.businessPayment)),ordinarySavings:Number(naira(plan.ordinarySavings)),targetSavings:0};
             }
             const balances=await debtBalances(connection,deposit.member_id,deposit.normalized_payment_date);
@@ -88,12 +95,17 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
             scheduledAllocationOverride:true,disableStandingInstruction:true,requireRequestedAllocations:true}},response,execution);
         if(status>=400||!body?.success){const error=new Error(body?.message||'Deposit posting failed.');error.status=status;error.code=body?.code||'POSTING_FAILED';throw error;}
         const receipt=body.receipt;
-        if(automatic){
+        if(automatic||automaticPrepared){
             if(!plan)throw new Error('Automatic plan was not generated.');
             const applied=receipt.allocations;
             if(kobo(applied.normalLoan)+kobo(applied.compassionLoan)!==plan.loanPayment || kobo(applied.internalBusiness)!==plan.businessPayment ||
                 kobo(applied.ordinarySavings)!==plan.ordinarySavings || kobo(applied.targetSavings)!==0n) {
                 const error=new Error('Debt balances changed or the posting differs from the approved fallback policy.');error.code='AUTO_ALLOCATION_MISMATCH';throw error;
+            }
+        }
+        if(automaticPrepared){
+            for(const key of ['shares','feasibilityLevy','developmentLevy','developmentLevyArrears','registrationFee','bylawFee','passbookFee']){
+                if(kobo(receipt.allocations[key]||0)!==kobo(compulsory[key]||0)){const e=new Error('Compulsory deductions changed. Recalculate, then prepare and review the automatic allocation again.');e.code='AUTO_ALLOCATION_CHANGED';e.status=409;throw e;}
             }
         }
         const [[journal]]=await connection.query(`SELECT COALESCE(SUM(debit),0) AS debit,COALESCE(SUM(credit),0) AS credit
@@ -103,8 +115,9 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
             throw new Error('Receipt and journal do not reconcile; deposit not posted.');
         await connection.query(`UPDATE pending_member_deposits SET status='posted',receipt_id=?,posted_at=NOW()
             WHERE pending_deposit_id=?`,[receipt.receiptId,id]);
+        if(automaticPrepared)await connection.query("UPDATE receipts SET purpose='Staff-approved automatic allocation' WHERE receipt_id=?",[receipt.receiptId]);
         if(automatic)await connection.query("UPDATE receipts SET purpose='Automatic fallback allocation: loan and internal business first' WHERE receipt_id=?",[receipt.receiptId]);
-        const after={policy:automatic?POLICY:null,source:automatic?'system_fallback':compulsoryOnly?'compulsory_only':'member_authorized',receiptId:receipt.receiptId,journalId:receipt.journalId,
+        const after={policy:(automatic||automaticPrepared)?POLICY:null,source:automatic?'system_fallback':automaticPrepared?'staff_approved_automatic':compulsoryOnly?'compulsory_only':'member_authorized',receiptId:receipt.receiptId,journalId:receipt.journalId,
             allocation:receipt.allocations,plan:plan?Object.fromEntries(Object.entries(plan).map(([key,value])=>[key,naira(value)])):null};
         await connection.query(`INSERT INTO audit_logs (user_id,action,entity_type,entity_id,before_data,after_data)
             VALUES (?,?, 'pending_member_deposit',?,?,?)`,[actorId,automatic?'auto_allocate_deposit':'finalize_member_deposit',id,JSON.stringify(deposit),JSON.stringify(after)]);
@@ -113,6 +126,43 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
         return {success:true,dryRun,id,...after,receipt};
     }catch(error){await connection.rollback();throw error;}finally{connection.release();}
 }
+
+async function prepareAutomaticAllocation({pool,id,postPayment,actorId=1,dryRun=false}){
+ const c=await pool.getConnection();
+ try{
+  await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+  await c.beginTransaction();
+  const [[owner]]=await c.query("SELECT member_id,DATE_FORMAT(payment_date,'%Y-%m-%d') AS payment_date FROM pending_member_deposits WHERE pending_deposit_id=?",[id]);
+  if(!owner){await c.rollback();return {skipped:true,reason:'not_found'};}
+  await lockMembers(c,[owner.member_id]);
+  const period=await lockDepositPeriod(c,owner.payment_date);
+  const [[d]]=await c.query("SELECT pd.*,DATE_FORMAT(payment_date,'%Y-%m-%d') AS normalized_payment_date,NOW()>=DATE_SUB(?,INTERVAL 24 HOUR) AS fallback_due FROM pending_member_deposits pd WHERE pending_deposit_id=? FOR UPDATE",[period.allocation_deadline,id]);
+  if(d.status!=='awaiting_member'||d.member_authorized_at||!Number(d.fallback_due)){await c.rollback();return {skipped:true,reason:'not_eligible'};}
+  if(d.receipt_id){const [[receipt]]=await c.query('SELECT status FROM receipts WHERE receipt_id=? FOR UPDATE',[d.receipt_id]);if(receipt?.status!=='reversed'){const e=new Error('A linked posted receipt must be reviewed first.');e.code='EXISTING_RECEIPT';e.status=409;throw e;}}
+  let plan,code=200,body;
+  // All temporary receipt, levy and ledger writes are undone before saving the plan.
+  // The member/deposit locks were taken before the savepoint and remain held.
+  await c.query('SAVEPOINT auto_plan_preview');
+  await postPayment({user:{userId:actorId},body:{memberId:d.member_id,paymentMethodId:d.payment_method_id,bankAccountId:d.bank_account_id,paymentDate:d.normalized_payment_date,totalAmount:Number(d.amount),externalReference:d.external_reference,instructions:{},scheduledAllocationOverride:true,disableStandingInstruction:true,requireRequestedAllocations:true,previewOnly:true}}, {status(n){code=n;return this},json(x){body=x;return this}}, {connection:c,previewSavepoint:true,planInstructions:async({availableKobo,monthlyRequirements})=>{
+   plan=planMonthlyDebt(monthlyRequirements,availableKobo);
+   return {loanPayment:Number(naira(plan.normalLoanPayment)),compassionLoanPayment:Number(naira(plan.compassionLoanPayment)),loanAllocationMode:'separate',businessPayment:Number(naira(plan.businessPayment)),ordinarySavings:Number(naira(plan.ordinarySavings)),targetSavings:0};
+  }});
+  if(code>=400||!body?.success||!plan){const e=new Error(body?.message||'Automatic allocation could not be prepared.');e.code=body?.code||'AUTO_PREPARATION_FAILED';e.status=code>=400?code:422;throw e;}
+  const preview=body.preview,a=preview.allocations;
+  if(preview.monthlyDebtIssues?.length){const e=new Error(preview.monthlyDebtIssues.join(' '));e.code='MONTHLY_DEBT_MINIMUM';e.status=422;throw e;}
+  if(kobo(a.normalLoan)!==plan.normalLoanPayment||kobo(a.compassionLoan)!==plan.compassionLoanPayment||kobo(a.internalBusiness)!==plan.businessPayment||kobo(a.ordinarySavings)!==plan.ordinarySavings||kobo(a.targetSavings)!==0n)throw new Error('Automatic preview does not match its debt plan.');
+  const available=plan.normalLoanPayment+plan.compassionLoanPayment+plan.businessPayment+plan.ordinarySavings;
+  const protectedAmount=kobo(d.amount)-available;
+  const compulsory={...a,normalLoan:0,compassionLoan:0,internalBusiness:0,targetSavings:0,ordinarySavings:Number(naira(available))};
+  await c.query(`UPDATE pending_member_deposits SET protected_amount=?,distributable_amount=?,compulsory_allocations=?,loan_payment=?,compassion_loan_payment=?,loan_allocation_mode='separate',business_payment=?,target_savings=0,ordinary_savings=?,status='ready_to_post',member_authorized_at=NULL WHERE pending_deposit_id=? AND status='awaiting_member'`,[naira(protectedAmount),naira(available),JSON.stringify(compulsory),naira(plan.normalLoanPayment),naira(plan.compassionLoanPayment),naira(plan.businessPayment),naira(plan.ordinarySavings),id]);
+  const [[saved]]=await c.query('SELECT * FROM pending_member_deposits WHERE pending_deposit_id=?',[id]);
+  const after={source:'automatic_pending_staff_review',policy:POLICY,allocation:a,stateDigest:allocationDigest(saved)};
+  await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,before_data,after_data) VALUES(?,'prepare_auto_allocation','pending_member_deposit',?,?,?)",[actorId,id,JSON.stringify(d),JSON.stringify(after)]);
+  if(dryRun)await c.rollback();else await c.commit();
+  return {success:true,prepared:true,dryRun,id,allocation:a,message:'Automatic allocation prepared. Preview it and approve final posting.'};
+ }catch(e){await c.rollback();throw e;}finally{c.release();}
+}
+
 async function runAutomaticBatch({pool,postPayment,dryRun=false,limit=2}) {
     const [rows]=await pool.query(`SELECT pd.pending_deposit_id FROM pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date
         WHERE pd.status='awaiting_member' AND pd.member_authorized_at IS NULL
@@ -123,7 +173,7 @@ async function runAutomaticBatch({pool,postPayment,dryRun=false,limit=2}) {
         ORDER BY cp.end_date,pd.pending_deposit_id LIMIT ?`,[limit]);
     const results=[];
     for(const row of rows){
-        try{results.push(await finalizePendingDeposit({pool,id:row.pending_deposit_id,postPayment,automatic:true,dryRun}));}
+        try{results.push(await prepareAutomaticAllocation({pool,id:row.pending_deposit_id,postPayment,dryRun}));}
         catch(error){
             results.push({id:row.pending_deposit_id,failed:true,code:error.code||'POSTING_FAILED'});
             if(!dryRun)await pool.query(`INSERT INTO audit_logs (user_id,action,entity_type,entity_id,after_data)
@@ -132,7 +182,7 @@ async function runAutomaticBatch({pool,postPayment,dryRun=false,limit=2}) {
     }
     const [[pending]]=await pool.query(`SELECT COUNT(*) AS count FROM pending_member_deposits pd JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date
         WHERE pd.status='awaiting_member' AND pd.member_authorized_at IS NULL AND NOW()>=DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR)`);
-    return {success:true,policy:POLICY,posted:results.filter(x=>x.success).length,failed:results.filter(x=>x.failed).length,
+    return {success:true,policy:POLICY,posted:0,prepared:results.filter(x=>x.prepared).length,failed:results.filter(x=>x.failed).length,
         remaining:Number(pending.count),results};
 }
-module.exports={POLICY,allocateDebtFirst,debtBalances,finalizePendingDeposit,runAutomaticBatch};
+module.exports={POLICY,allocateDebtFirst,debtBalances,finalizePendingDeposit,prepareAutomaticAllocation,runAutomaticBatch};

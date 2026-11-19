@@ -1,3 +1,4 @@
+const {isAutomaticPrepared}=require("../services/automaticReview");
 const {getMonthlyDebt,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
 const {onboardingFulfilled}=require("../services/onboardingEligibility");
 const {loanMode,loanBudgets,loanAllocationIssues,pendingDepositInstructions,pendingLoanResetSql} = require("../services/loanAllocations");
@@ -16,7 +17,7 @@ const {
 } = require("../middleware/auth");
 
 const router = express.Router();
-const { finalizePendingDeposit, runAutomaticBatch } = require("../services/depositAutoAllocation");
+const { finalizePendingDeposit, prepareAutomaticAllocation, runAutomaticBatch } = require("../services/depositAutoAllocation");
 const { automaticAllocatorAuth } = require("../middleware/automaticAllocatorAuth");
 const scheduledPaymentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -3280,7 +3281,8 @@ if (
             if (req.body.previewOnly) {
                 const distributableAmount = Number((allocations.targetSavings + allocations.ordinarySavings).toFixed(2));
                 const protectedAmount = Number((receivedAmount - distributableAmount).toFixed(2));
-                await connection.rollback();
+                if(execution.previewSavepoint)await connection.query('ROLLBACK TO SAVEPOINT auto_plan_preview');
+                else await connection.rollback();
                 return res.json({ success: true, preview: { protectedAmount, distributableAmount, allocations,monthlyDebt:monthlyRequirements,monthlyDebtIssues:monthlyIssues } });
             }
 
@@ -3412,6 +3414,7 @@ if (
 
             await connection.rollback();
 
+            if(error.status)return res.status(error.status).json({success:false,message:error.message,code:error.code});
             console.error(
                 "Member payment error:",
                 error
@@ -5272,7 +5275,7 @@ router.post("/pending-deposits", authenticateToken,
 });
 
 router.get("/pending-deposits", authenticateToken,
-    requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
+    requireRole("Super Administrator", "Financial Secretary", "Manager", "Accountant", "Cashier"), async (req, res) => {
     try {
         const [rows] = await pool.query(`SELECT pd.*, UNIX_TIMESTAMP(DATE_SUB(${periodDeadlineSql('cp.end_date')},INTERVAL 24 HOUR))*1000 AS automatic_at_ms,
             UNIX_TIMESTAMP(${periodDeadlineSql('cp.end_date')})*1000 AS period_deadline_ms,
@@ -5285,8 +5288,9 @@ router.get("/pending-deposits", authenticateToken,
             JOIN payment_methods pm ON pm.payment_method_id = pd.payment_method_id
             WHERE pd.status IN ('awaiting_member', 'ready_to_post', 'processing')
             ORDER BY pd.confirmed_at DESC`);
+        const prepared=new Map();for(const row of rows)prepared.set(row.pending_deposit_id,await isAutomaticPrepared(pool,row));
         return res.json({ success: true, deposits: rows.map(row => ({
-            pendingDepositId: row.pending_deposit_id, memberId: row.member_id,
+            automaticPrepared:prepared.get(row.pending_deposit_id),pendingDepositId: row.pending_deposit_id, memberId: row.member_id,
             membershipNo: row.membership_no, memberName: row.member_name,
             paymentMethodId: row.payment_method_id, paymentMethod: row.payment_method, paymentMethodCode: row.payment_method_code,
             bankAccountId: row.bank_account_id, paymentDate: row.payment_date,
@@ -5295,7 +5299,7 @@ router.get("/pending-deposits", authenticateToken,
             externalReference: row.external_reference,
             loanPayment: Number(row.loan_payment), compassionLoanPayment: Number(row.compassion_loan_payment || 0), loanAllocationMode: row.loan_allocation_mode || "combined", businessPayment: Number(row.business_payment),
             targetSavings: Number(row.target_savings), ordinarySavings: Number(row.ordinary_savings),
-            status: row.status, allocationDueAt: new Date(Number(row.period_deadline_ms)).toISOString(), automaticAllocationAt: new Date(Number(row.automatic_at_ms)).toISOString(), automaticEligible: Boolean(row.automatic_eligible), automaticReviewRequired: Boolean(row.last_auto_failure)
+            status: row.status, allocationDueAt: new Date(Number(row.period_deadline_ms)).toISOString(), automaticAllocationAt: new Date(Number(row.automatic_at_ms)).toISOString(), automaticEligible: Boolean(row.automatic_eligible), automaticReviewRequired: row.status==='awaiting_member' && Boolean(row.last_auto_failure)
         })) });
     } catch (error) {
         return res.status(500).json({ success: false, message: "Unable to load pending deposits." });
@@ -5303,7 +5307,7 @@ router.get("/pending-deposits", authenticateToken,
 });
 
 router.post("/pending-deposits/:pendingDepositId/preview-allocation", authenticateToken,
-    requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {
+    requireRole("Super Administrator", "Financial Secretary", "Manager", "Accountant", "Cashier"), async (req, res) => {
         try {
             const pendingDepositId = Number(req.params.pendingDepositId);
             const [rows] = await pool.query(`
@@ -5365,12 +5369,20 @@ router.post("/pending-deposits/:pendingDepositId/preview-allocation", authentica
         }
     });
 
+router.post('/pending-deposits/:pendingDepositId/prepare-automatic-allocation',authenticateToken,
+ requireRole('Super Administrator','Financial Secretary','Manager','Accountant','Cashier'),async(req,res)=>{
+  try{const result=await prepareAutomaticAllocation({pool,id:Number(req.params.pendingDepositId),postPayment:postMemberPayment,actorId:req.user.userId});
+   if(result.skipped)return res.status(409).json({success:false,message:'This deposit is not eligible for automatic preparation. Refresh its current status.'});
+   return res.json(result);
+  }catch(e){return res.status(e.status||422).json({success:false,code:e.code,message:e.message||'Unable to prepare automatic allocation.'});}
+ });
+
 router.post("/pending-deposits/:pendingDepositId/finalize", authenticateToken,
     requireRole("Super Administrator", "Financial Secretary", "Manager", "Accountant", "Cashier"), async (req, res) => {
         try {
             const result = await finalizePendingDeposit({ pool, id: Number(req.params.pendingDepositId), postPayment: postMemberPayment, actorId: req.user.userId });
             if (result.skipped) return res.status(409).json({success:false,message:"The deposit must be member-authorized and not already posted."});
-            return res.status(201).json({success:true,message:"Member-authorized deposit posted successfully.",receipt:result.receipt});
+            return res.status(201).json({success:true,message:"Reviewed allocation posted successfully.",receipt:result.receipt});
         } catch(error) {
             if (error.code === "ALLOCATION_MISMATCH") await pool.query("UPDATE pending_member_deposits SET status='awaiting_member',member_authorized_at=NULL WHERE pending_deposit_id=? AND status='ready_to_post'", [Number(req.params.pendingDepositId)]);
             return res.status(error.status || 500).json({success:false,code:error.code,message:error.message || "Unable to finalize the deposit."});
@@ -5380,7 +5392,7 @@ router.post("/pending-deposits/:pendingDepositId/finalize", authenticateToken,
 router.post("/automatic-allocation/run", automaticAllocatorAuth, async (req,res) => {
     try {
         const result=await runAutomaticBatch({pool,postPayment:postMemberPayment,dryRun:!req.user.automation && req.body?.dryRun===true});
-        const summary={success:true,posted:result.posted,failed:result.failed,attempted:result.results.length,remaining:result.remaining,policy:result.policy};
+        const summary={success:true,posted:result.posted,prepared:result.prepared,failed:result.failed,attempted:result.results.length,remaining:result.remaining,policy:result.policy};
         return res.json(req.user.automation?summary:{...summary,results:result.results});
     } catch { return res.status(500).json({success:false,message:"Automatic allocation could not complete. Deposits remain available for retry or review."}); }
 });

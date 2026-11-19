@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - name: Post due deposits using the approved debt-first policy
+      - name: Prepare due allocations for staff review (no financial posting)
         shell: bash
         run: |
           node --input-type=module <<'NODE'
@@ -30,10 +30,10 @@ jobs:
             const response=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(90000)});
             if(!response.ok)throw new Error('Allocation endpoint returned HTTP '+response.status);
             const result=await response.json();
-            total+=result.posted;failures+=result.failed;
-            console.log(`Batch ${batch+1}: ${result.posted} posted, ${result.failed} need review, ${result.remaining} remaining.`);
+            total+=result.prepared||0;failures+=result.failed;
+            console.log(`Batch ${batch+1}: ${result.prepared||0} prepared, ${result.failed} need review, ${result.remaining} remaining.`);
             if(!result.attempted||!result.remaining)break;
           }
-          console.log(`Completed: ${total} posted; ${failures} need review.`);
+          console.log(`Completed: ${total} prepared for staff review; ${failures} need review.`);
           if(failures)process.exitCode=1;
           NODE

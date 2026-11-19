@@ -12,9 +12,10 @@ try{
  };
  var post=require(routerPath).postMemberPayment;
 }finally{Module._load=load;}
-async function preview({amount=10400,shares=0,charges=true,compulsoryOnly=false,method='BANK_SCHEDULE',override=false,leviesPaid=false,fulfilled=false,monthly=false,final=false}={}){
- state={shares,entries:[]};let code=200,body,rolledBack=false;
+async function preview({amount=10400,shares=0,charges=true,compulsoryOnly=false,method='BANK_SCHEDULE',override=false,leviesPaid=false,fulfilled=false,monthly=false,final=false,savepoint=false}={}){
+ state={shares,entries:[]};let code=200,body,rolledBack=false,savepointRolledBack=false;
  const c={rollback:async()=>{rolledBack=true;},release(){},query:async(sql,params=[])=>{
+  if(sql==='ROLLBACK TO SAVEPOINT auto_plan_preview'){savepointRolledBack=true;return [{}];}
   const q=sql.replace(/\s+/g,' ');
   if(q.includes('FROM audit_logs'))return [fulfilled?[{fulfilled:1}]:[]];
   if(monthly && q.includes('FROM financing_installments'))return [[{product_code:'QH-001',outstanding:100,minimum_due:100}]];
@@ -30,8 +31,8 @@ async function preview({amount=10400,shares=0,charges=true,compulsoryOnly=false,
   if(q.trim().startsWith('SELECT'))return [[]];
   return [{insertId:1,affectedRows:1}];
  }};
- await post({user:{userId:1},body:{memberId:1,paymentMethodId:1,bankAccountId:1,paymentDate:'2026-11-02',externalReference:'SYNTHETIC',totalAmount:amount,instructions:{},disableStandingInstruction:true,scheduledAllocationOverride:override,previewOnly:!final}}, {status(n){code=n;return this},json(x){body=x;return this}}, {connection:c,compulsoryOnly});
- assert.equal(rolledBack,true);return {code,body,entries:state.entries};
+ await post({user:{userId:1},body:{memberId:1,paymentMethodId:1,bankAccountId:1,paymentDate:'2026-11-02',externalReference:'SYNTHETIC',totalAmount:amount,instructions:{},disableStandingInstruction:true,scheduledAllocationOverride:override,previewOnly:!final}}, {status(n){code=n;return this},json(x){body=x;return this}}, {connection:c,compulsoryOnly,previewSavepoint:savepoint});
+ assert.equal(rolledBack,!savepoint);if(savepoint)assert.equal(savepointRolledBack,true);return {code,body,entries:state.entries};
 }
 test('scheduled new member pays levies, all onboarding fees, then shares with no discretionary balance',async()=>{
  const {code,body,entries}=await preview();assert.equal(code,200);const p=body.preview;
@@ -53,4 +54,8 @@ test('fulfilled existing member cannot be charged stale onboarding rows at posti
 test('staff posting cannot bypass unpaid monthly debt minimums with a savings allocation',async()=>{
  const {code,body}=await preview({shares:20000,charges:false,monthly:true,final:true});
  assert.equal(code,422);assert.equal(body.code,'MONTHLY_DEBT_MINIMUM');
+});
+
+test('automatic preview rolls back to its savepoint without releasing the outer transaction',async()=>{
+ const {code,body}=await preview({shares:20000,charges:false,savepoint:true});assert.equal(code,200);assert.ok(body.preview);
 });
