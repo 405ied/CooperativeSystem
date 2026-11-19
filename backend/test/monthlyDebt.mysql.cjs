@@ -64,6 +64,19 @@ const schema='coop_monthly_test_'+crypto.randomBytes(8).toString('hex'),config=a
  r=await getMonthlyDebt(pool,1,today);assert.equal(r.outstanding.externalBusiness,460250);assert.equal(r.minimums.externalBusiness,29508);
  await pool.query('UPDATE member_opening_liability_repayments SET reversed_at=NOW() WHERE repayment_id=2');r=await getMonthlyDebt(pool,1,today);assert.equal(r.outstanding.externalBusiness,469900);
  console.log('PASS external repayments reduce the remaining debt and reversal restores it.');
- const [[audit]]=await pool.query("SELECT COUNT(*) n FROM audit_logs WHERE action='set_opening_debt_schedule'");assert.equal(Number(audit.n),5);console.log('13 isolated monthly-debt integration checks passed.');
+ assert.equal((await save('external_business',{remainingMonths:0,version:1})).code,400);
+ assert.equal((await save('normal_loan',{repaymentMode:'overdue',version:2})).code,400);
+ assert.equal((await save('external_business',{repaymentMode:'invalid',version:1})).code,400);
+ const overdue=await save('external_business',{repaymentMode:'overdue',remainingMonths:0,version:1,reason:'Expired five month external business, verified for recovery'});
+ assert.equal(overdue.code,200);assert.equal(overdue.data.schedule.remaining_months,0);assert.equal(overdue.data.monthlyMinimum,469900);
+ r=await getMonthlyDebt(pool,1,today);assert.deepEqual(r.issues,[]);assert.equal(r.minimums.externalBusiness,469900);
+ await pool.query("UPDATE pending_member_deposits SET amount=9650,distributable_amount=9650,status='awaiting_member',member_authorized_at=NULL");
+ assert.equal((await authorize({ordinarySavings:9650})).code,422);assert.equal((await authorize({externalBusinessPayment:9650})).code,200);
+ await pool.query("INSERT INTO member_opening_liability_repayments VALUES(3,1,1,'external_business',9650,CURDATE(),NULL)");
+ r=await getMonthlyDebt(pool,1,today);assert.equal(r.minimums.externalBusiness,460250);assert.equal(r.outstanding.externalBusiness,460250);
+ const [[savedAudit]]=await pool.query("SELECT after_data FROM audit_logs WHERE action='set_opening_debt_schedule' ORDER BY audit_id DESC LIMIT 1");
+ const auditData=typeof savedAudit.after_data==='string'?JSON.parse(savedAudit.after_data):savedAudit.after_data;assert.equal(auditData.repaymentMode,'overdue');assert.match(auditData.reason,/Expired/);
+ console.log('PASS verified overdue recovery is explicit, audited and requires all available external-debt payment.');
+ const [[audit]]=await pool.query("SELECT COUNT(*) n FROM audit_logs WHERE action='set_opening_debt_schedule'");assert.equal(Number(audit.n),6);console.log('14 isolated monthly-debt integration checks passed.');
 }catch(e){console.log(JSON.stringify({error:e.code||e.name,message:e.name==='AssertionError'?e.message:'Isolated synthetic test failed.'}));process.exitCode=1;}
 finally{if(pool)await pool.end();if(created&&/^coop_monthly_test_[a-f0-9]{16}$/.test(schema)){await appPool.query('DROP DATABASE `'+schema+'`');console.log('Synthetic database removed.');}await appPool.end();}})();

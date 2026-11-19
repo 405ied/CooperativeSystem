@@ -177,8 +177,9 @@ router.put('/members/:memberId/repayment-schedules/:type',authenticateToken,cont
  const c=await pool.getConnection();
  try{
   const id=Number(req.params.memberId),type=req.params.type,channel=CHANNELS.find(x=>x[0]===type);
-  const months=Number(req.body.remainingMonths),periodId=Number(req.body.firstPeriodId),reason=String(req.body.reason||'').trim();
-  if(!channel||!Number.isInteger(months)||months<1||months>600||!Number.isSafeInteger(periodId)||reason.length<5||reason.length>500)return res.status(400).json({success:false,message:'Enter 1–600 remaining monthly payments, an open first period and a supporting reason.'});
+  const mode=req.body.repaymentMode||'installments';
+  const months=mode==='overdue'?0:Number(req.body.remainingMonths),periodId=Number(req.body.firstPeriodId),reason=String(req.body.reason||'').trim();
+  if(!channel||!['installments','overdue'].includes(mode)||(mode==='overdue'&&type!=='external_business')||!Number.isInteger(months)||months<(mode==='overdue'?0:1)||months>600||!Number.isSafeInteger(periodId)||periodId<1||reason.length<5||reason.length>500)return res.status(400).json({success:false,message:'Enter 1–600 remaining monthly payments, or choose already overdue for external business, with an open recovery period and a supporting reason.'});
   await c.beginTransaction();await lockMembers(c,[id]);
   const [[opening]]=await c.query("SELECT * FROM member_opening_balances WHERE member_id=? AND status='posted' FOR UPDATE",[id]);
   if(!opening)throw new FinancialValidationError('Post the verified opening balance before setting its repayment terms.','OPENING_NOT_POSTED');
@@ -191,8 +192,8 @@ router.put('/members/:memberId/repayment-schedules/:type',authenticateToken,cont
   if(Number(req.body.version||0)!==Number(before?.version||0))throw new FinancialValidationError('The schedule changed. Reload before saving.','SCHEDULE_CHANGED');
   await c.query(`INSERT INTO opening_debt_schedules(opening_balance_id,member_id,liability_type,principal_at_start,repaid_at_start,remaining_months,first_period_id,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE principal_at_start=VALUES(principal_at_start),repaid_at_start=VALUES(repaid_at_start),remaining_months=VALUES(remaining_months),first_period_id=VALUES(first_period_id),updated_by=VALUES(updated_by),version=version+1`,[opening.opening_balance_id,id,type,naira(principal),paid.total,months,periodId,req.user.userId,req.user.userId]);
   const [[after]]=await c.query('SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? AND liability_type=?',[opening.opening_balance_id,type]);
-  await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,before_data,after_data) VALUES(?,'set_opening_debt_schedule','member',?,?,?)",[req.user.userId,id,JSON.stringify(before||null),JSON.stringify({schedule:after,reason})]);
-  await c.commit();return res.json({success:true,message:'Repayment term saved. Outstanding debt is unchanged. Recheck unposted allocations against the new term.',schedule:after,monthlyMinimum:Number(naira(wholeInstallment(principal,months)))});
+  await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,before_data,after_data) VALUES(?,'set_opening_debt_schedule','member',?,?,?)",[req.user.userId,id,JSON.stringify(before||null),JSON.stringify({schedule:after,reason,repaymentMode:mode})]);
+  await c.commit();return res.json({success:true,message:mode==='overdue'?'External debt marked already overdue. The full unpaid balance is due from the selected recovery period. Debt is unchanged; recheck unposted allocations.':'Repayment term saved. Outstanding debt is unchanged. Recheck unposted allocations against the new term.',schedule:after,monthlyMinimum:Number(naira(wholeInstallment(principal,months)))});
  }catch(e){await c.rollback();
   if(req.params.type==='external_business' && ['ER_WARN_DATA_TRUNCATED','WARN_DATA_TRUNCATED'].includes(e.code))return res.status(503).json({success:false,message:'Install migration 038 before setting external-debt terms.'});
   return res.status(e.code==='ER_NO_SUCH_TABLE'?503:e.status||500).json({success:false,message:e.code==='ER_NO_SUCH_TABLE'?'Install repayment-schedule migration 037 first.':e.status?e.message:'Unable to save repayment terms.'});}

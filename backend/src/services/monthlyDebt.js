@@ -5,9 +5,11 @@ const positive=x=>x>0n?x:0n,minimum=(a,b)=>a<b?a:b;
 const money=x=>Number(naira(x));
 function periodIndex(year,month){return Number(year)*12+Number(month)-1;}
 const wholeKobo=value=>value/100n*100n;
-const wholeInstallment=(principal,months)=>wholeKobo(principal/BigInt(months));
+const wholeInstallment=(principal,months)=>months===0?principal:wholeKobo(principal/BigInt(months));
 function scheduledDue(principal,months,elapsed,paid){
- if(!Number.isInteger(months)||months<1||months>600)throw new FinancialValidationError('Remaining payments must be between 1 and 600.','INVALID_DEBT_TERM');
+ if(!Number.isInteger(months)||months<0||months>600)throw new FinancialValidationError('Remaining payments must be between 1 and 600, or zero for verified overdue debt.','INVALID_DEBT_TERM');
+ // A zero-month external schedule is explicitly verified as already overdue.
+ if(months===0)return elapsed>0?positive(principal-paid):0n;
  const installment=wholeInstallment(principal,months);
  // Hold division residue in the debt principal and collect it in the final
  // installment. It is neither lost nor treated as missed earlier payments.

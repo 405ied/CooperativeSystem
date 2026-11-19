@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {scheduledDue,split,allocationIssues,planMonthlyDebt,getMonthlyDebt}=require('../src/services/monthlyDebt');
 const req=(n=200,c=100,b=100)=>({minimums:{normalLoan:n,compassionLoan:c,internalBusiness:b},outstanding:{normalLoan:600,compassionLoan:300,internalBusiness:300},issues:[]});
-test('remaining terms use whole naira with the exact remaining balance in the final payment',()=>{assert.equal(scheduledDue(10000n,3,1,0n),3300n);assert.equal(scheduledDue(10000n,3,2,3300n),3300n);assert.equal(scheduledDue(10000n,3,3,6600n),3400n);assert.equal(scheduledDue(10000n,3,8,10000n),0n);assert.equal(scheduledDue(10000n,3,0,0n),0n);assert.throws(()=>scheduledDue(1n,0,1,0n));});
+test('remaining terms use whole naira with the exact remaining balance in the final payment',()=>{assert.equal(scheduledDue(10000n,3,1,0n),3300n);assert.equal(scheduledDue(10000n,3,2,3300n),3300n);assert.equal(scheduledDue(10000n,3,3,6600n),3400n);assert.equal(scheduledDue(10000n,3,8,10000n),0n);assert.equal(scheduledDue(10000n,3,0,0n),0n);assert.throws(()=>scheduledDue(1n,-1,1,0n));});
 test('partial payment shortfall carries forward cumulatively',()=>{assert.equal(scheduledDue(120000n,12,1,5000n),5000n);assert.equal(scheduledDue(120000n,12,2,5000n),15000n);});
 test('a period minimum is checked separately for all three debts',()=>{const issues=allocationIssues(req(),{normalLoan:300,compassionLoan:0,internalBusiness:100,ordinarySavings:600},1000);assert.equal(issues.length,1);assert.match(issues[0],/Compassion/);});
 test('minimums allow savings only after every required channel is covered',()=>assert.deepEqual(allocationIssues(req(),{normalLoan:200,compassionLoan:100,internalBusiness:100,ordinarySavings:600},1000),[]));
@@ -165,4 +165,18 @@ test('native sub-naira installment residue is not classified as a whole-naira mi
  if(sql.includes('FROM business_installments'))return [[{outstanding:0,minimum_due:0}]];
  if(sql.includes('FROM member_opening_balances'))return [[]];throw Error('Unexpected query');
  }};const r=await getMonthlyDebt(c,1,'2026-10-29');assert.equal(r.minimums.compassionLoan,33);assert.equal(r.outstanding.compassionLoan,100.34);assert.equal(r.compassionOverdue,false);
+});
+
+test('verified overdue debt is fully due from its recovery period and partial payments carry forward',()=>{
+ assert.equal(scheduledDue(46990000n,0,0,0n),0n);
+ assert.equal(scheduledDue(46990000n,0,1,0n),46990000n);
+ assert.equal(scheduledDue(46990000n,0,2,965000n),46025000n);
+ assert.equal(scheduledDue(46990000n,0,9,46990000n),0n);
+});
+test('overdue external business takes available recovery cash and blocks voluntary savings',()=>{
+ const r={issues:[],minimums:{normalLoan:0,compassionLoan:0,internalBusiness:0,externalBusiness:469900},outstanding:{normalLoan:0,compassionLoan:0,internalBusiness:0,externalBusiness:469900}};
+ const p=planMonthlyDebt(r,965000n);assert.equal(p.externalBusinessPayment,965000n);assert.equal(p.ordinarySavings,0n);
+ assert.ok(allocationIssues(r,{ordinarySavings:9650},9650).length);
+ assert.deepEqual(allocationIssues(r,{externalBusiness:9650},9650),[]);
+ const q=planMonthlyDebt(r,50000000n);assert.equal(q.externalBusinessPayment,46990000n);assert.equal(q.ordinarySavings,3010000n);
 });
