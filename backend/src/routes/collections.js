@@ -1834,6 +1834,7 @@ if (
                       )
 
                     ORDER BY
+                        CASE WHEN fp.product_code='CL-001' THEN 0 ELSE 1 END,
                         fi.due_date ASC,
                         fi.installment_no ASC
 

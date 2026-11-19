@@ -1,3 +1,5 @@
+const {getMonthlyDebt,allocationIssues}=require("../services/monthlyDebt");
+const {lockMembers}=require("../services/shareCapital");
 const {
     getMemberEligibility
 } = require("../services/eligibility");
@@ -2123,6 +2125,7 @@ router.post(
         const connection = await pool.getConnection();
 
         try {
+            await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
             await connection.beginTransaction();
 
             const financingId =
@@ -2159,6 +2162,10 @@ router.post(
             // 1. Lock active loan
             // -----------------------------------------
 
+            const [[owner]]=await connection.query('SELECT member_id FROM financing_accounts WHERE financing_id=?',[financingId]);
+            if(!owner){await connection.rollback();return res.status(404).json({success:false,message:'Loan account not found.'});}
+            await lockMembers(connection,[owner.member_id]);
+
             const [loans] =
                 await connection.query(
                     `
@@ -2191,6 +2198,8 @@ router.post(
             }
 
             const loan = loans[0];
+            if(Number(loan.member_id)!==Number(owner.member_id)){await connection.rollback();return res.status(409).json({success:false,code:'LOAN_PROFILE_CHANGED',message:'The loan profile changed while this payment was being prepared. Refresh before trying again.'});}
+
 
             if (
                 loan.product_code !== "QH-001" ||
@@ -2214,6 +2223,10 @@ router.post(
                         `Loan repayment cannot be posted because the loan status is ${loan.status}.`
                 });
             }
+
+            const requirements=await getMonthlyDebt(connection,loan.member_id,paymentDate);
+            const priorityIssues=allocationIssues(requirements,{normalLoan:paymentAmount},paymentAmount);
+            if(priorityIssues.length){await connection.rollback();return res.status(422).json({success:false,code:'DEBT_PRIORITY_REQUIRED',message:'Use Collections to cover business first, then compassion, before normal loan. '+priorityIssues.join(' ')});}
 
             // -----------------------------------------
             // 2. Validate payment method

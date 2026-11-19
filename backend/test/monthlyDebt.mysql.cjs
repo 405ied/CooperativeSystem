@@ -45,7 +45,7 @@ const schema='coop_monthly_test_'+crypto.randomBytes(8).toString('hex'),config=a
  const pair=await Promise.all([authorize(good),authorize(good)]);assert.deepEqual(pair.map(x=>x.code).sort(),[200,409]);console.log('PASS concurrent authorization serializes and commits only once.');
  await pool.query("UPDATE pending_member_deposits SET status='awaiting_member',amount=200,distributable_amount=200,member_authorized_at=NULL");
  assert.equal((await authorize({loanPayment:100,compassionLoanPayment:50,businessPayment:40,ordinarySavings:10})).code,422);
- assert.equal((await authorize({loanPayment:100,compassionLoanPayment:50,businessPayment:50})).code,200);console.log('PASS insufficient funds allow a proportional debt-only partial allocation.');
+ assert.equal((await authorize({loanPayment:0,compassionLoanPayment:100,businessPayment:100})).code,200);console.log('PASS insufficient funds allow a business-first debt-only partial allocation.');
  await pool.query("INSERT INTO member_opening_liability_repayments VALUES(1,1,1,'normal_loan',100,CURDATE(),NULL)");
  r=await getMonthlyDebt(pool,1,today);assert.equal(r.minimums.normalLoan,100);assert.equal(r.outstanding.normalLoan,500);console.log('PASS prior posted repayments reduce the same-period minimum.');
  assert.equal((await save('normal_loan',{remainingMonths:2,version:1})).code,200);r=await getMonthlyDebt(pool,1,today);assert.equal(r.minimums.normalLoan,250);assert.ok(allocationIssues(r,{normalLoan:200,compassionLoan:100,internalBusiness:100,ordinarySavings:600},1000).length);console.log('PASS changed terms invalidate an insufficient stale authorization at posting validation.');
@@ -56,12 +56,12 @@ const schema='coop_monthly_test_'+crypto.randomBytes(8).toString('hex'),config=a
  await pool.query('UPDATE member_opening_balances SET effective_date=DATE_SUB(CURDATE(),INTERVAL 2 DAY),normal_loan_outstanding=0,compassion_loan_outstanding=0,internal_business_outstanding=0,external_business_outstanding=469900');
  r=await getMonthlyDebt(pool,1,today);assert.ok(r.issues.some(x=>x.includes('External')));
  assert.equal((await save('external_business',{remainingMonths:12})).code,200);
- r=await getMonthlyDebt(pool,1,today);assert.equal(r.minimums.externalBusiness,39158.34);assert.equal(r.outstanding.externalBusiness,469900);
+ r=await getMonthlyDebt(pool,1,today);assert.equal(r.minimums.externalBusiness,39158);assert.equal(r.outstanding.externalBusiness,469900);
  await pool.query("UPDATE pending_member_deposits SET amount=9650,distributable_amount=9650,status='awaiting_member',member_authorized_at=NULL");
  assert.equal((await authorize({ordinarySavings:9650})).code,422);assert.equal((await authorize({externalBusinessPayment:9650})).code,200);
  console.log('PASS external debt is scheduled and requires the available partial payment instead of savings.');
  await pool.query("INSERT INTO member_opening_liability_repayments VALUES(2,1,1,'external_business',9650,CURDATE(),NULL)");
- r=await getMonthlyDebt(pool,1,today);assert.equal(r.outstanding.externalBusiness,460250);assert.equal(r.minimums.externalBusiness,29508.34);
+ r=await getMonthlyDebt(pool,1,today);assert.equal(r.outstanding.externalBusiness,460250);assert.equal(r.minimums.externalBusiness,29508);
  await pool.query('UPDATE member_opening_liability_repayments SET reversed_at=NOW() WHERE repayment_id=2');r=await getMonthlyDebt(pool,1,today);assert.equal(r.outstanding.externalBusiness,469900);
  console.log('PASS external repayments reduce the remaining debt and reversal restores it.');
  const [[audit]]=await pool.query("SELECT COUNT(*) n FROM audit_logs WHERE action='set_opening_debt_schedule'");assert.equal(Number(audit.n),5);console.log('13 isolated monthly-debt integration checks passed.');

@@ -3,19 +3,15 @@ const {planMonthlyDebt}=require("./monthlyDebt");
 const {pendingDepositInstructions} = require('./loanAllocations');
 const {kobo, naira, lockMembers} = require('./shareCapital');
 const {lockDepositPeriod,periodDeadlineSql} = require('./pendingDepositControls');
-const POLICY = Object.freeze({version:6,businessExtra:'none_beyond_unpaid_period_minimum',compassionExtra:'none_beyond_unpaid_period_minimum',review:'staff_final_post_required', deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'unpaid_monthly_minimums_first',partialSplit:'proportional_monthly_minimums',split:'remaining_outstanding_after_minimums', surplus:'ordinary_savings_after_debts_cleared'});
+const POLICY = Object.freeze({version:8,rounding:'whole_naira_debt_repayments_residue_to_normal_or_savings',priority:['internal_business_and_external_business','compassion_loan','normal_loan'],businessExtra:'none_beyond_unpaid_period_minimum',compassionExtra:'none_beyond_unpaid_period_minimum',review:'staff_final_post_required', deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'unpaid_monthly_minimums_first',partialSplit:'business_first_then_compassion_then_normal',split:'external_business_extra_before_normal_extra_after_minimums', surplus:'ordinary_savings_after_permitted_repayments'});
 function allocateDebtFirst(available, loan, business) {
     const total = loan + business;
     const applied = available < total ? available : total;
-    // Largest-remainder rounding: every kobo has exactly one destination.
-    let loanPayment = total ? applied * loan / total : 0n;
-    let businessPayment = total ? applied * business / total : 0n;
-    if (loanPayment + businessPayment < applied) {
-        if (applied * loan % total >= applied * business % total) loanPayment++;
-        else businessPayment++;
-    }
-    return {loanPayment, businessPayment, ordinarySavings:available-applied, targetSavings:0n,
-        loanOutstanding:loan, businessOutstanding:business, remainingDebt:total-applied};
+    const businessPayment = (available < business ? available : business)/100n*100n;
+    const remainder = available-businessPayment;
+    const loanPayment = (remainder < loan ? remainder : loan)/100n*100n;
+    return {loanPayment, businessPayment, ordinarySavings:available-businessPayment-loanPayment, targetSavings:0n,
+        loanOutstanding:loan, businessOutstanding:business, remainingDebt:total-businessPayment-loanPayment};
 }
 async function debtBalances(connection, memberId, paymentDate) {
     const [loans] = await connection.query(`SELECT fi.total_due,fi.amount_paid

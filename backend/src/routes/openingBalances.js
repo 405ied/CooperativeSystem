@@ -1,4 +1,4 @@
-const {CHANNELS}=require("../services/monthlyDebt");
+const {CHANNELS,wholeInstallment}=require("../services/monthlyDebt");
 const {FinancialValidationError}=require("../services/shareCapital");
 const express = require("express");
 const pool = require("../db");
@@ -192,7 +192,7 @@ router.put('/members/:memberId/repayment-schedules/:type',authenticateToken,cont
   await c.query(`INSERT INTO opening_debt_schedules(opening_balance_id,member_id,liability_type,principal_at_start,repaid_at_start,remaining_months,first_period_id,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE principal_at_start=VALUES(principal_at_start),repaid_at_start=VALUES(repaid_at_start),remaining_months=VALUES(remaining_months),first_period_id=VALUES(first_period_id),updated_by=VALUES(updated_by),version=version+1`,[opening.opening_balance_id,id,type,naira(principal),paid.total,months,periodId,req.user.userId,req.user.userId]);
   const [[after]]=await c.query('SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? AND liability_type=?',[opening.opening_balance_id,type]);
   await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,before_data,after_data) VALUES(?,'set_opening_debt_schedule','member',?,?,?)",[req.user.userId,id,JSON.stringify(before||null),JSON.stringify({schedule:after,reason})]);
-  await c.commit();return res.json({success:true,message:'Repayment term saved. Outstanding debt is unchanged. Recheck unposted allocations against the new term.',schedule:after,monthlyMinimum:Number(naira((principal+BigInt(months)-1n)/BigInt(months)))});
+  await c.commit();return res.json({success:true,message:'Repayment term saved. Outstanding debt is unchanged. Recheck unposted allocations against the new term.',schedule:after,monthlyMinimum:Number(naira(wholeInstallment(principal,months)))});
  }catch(e){await c.rollback();
   if(req.params.type==='external_business' && ['ER_WARN_DATA_TRUNCATED','WARN_DATA_TRUNCATED'].includes(e.code))return res.status(503).json({success:false,message:'Install migration 038 before setting external-debt terms.'});
   return res.status(e.code==='ER_NO_SUCH_TABLE'?503:e.status||500).json({success:false,message:e.code==='ER_NO_SUCH_TABLE'?'Install repayment-schedule migration 037 first.':e.status?e.message:'Unable to save repayment terms.'});}
