@@ -345,13 +345,14 @@ router.get(
                     COALESCE(SUM(GREATEST(mob.normal_loan_outstanding - COALESCE(repayments.normal_loan, 0), 0)), 0) AS normal_loan,
                     COALESCE(SUM(GREATEST(mob.compassion_loan_outstanding - COALESCE(repayments.compassion_loan, 0), 0)), 0) AS compassion_loan,
                     COALESCE(SUM(GREATEST(mob.internal_business_outstanding - COALESCE(repayments.internal_business, 0), 0)), 0) AS internal_business,
-                    COALESCE(SUM(mob.external_business_outstanding + mob.other_member_liability), 0) AS other_liabilities
+                    COALESCE(SUM(GREATEST(mob.external_business_outstanding-COALESCE(repayments.external_business,0),0) + mob.other_member_liability), 0) AS other_liabilities
                 FROM member_opening_balances mob
                 LEFT JOIN (
                     SELECT member_id,
                         SUM(CASE WHEN liability_type = 'normal_loan' THEN amount ELSE 0 END) AS normal_loan,
                         SUM(CASE WHEN liability_type = 'compassion_loan' THEN amount ELSE 0 END) AS compassion_loan,
-                        SUM(CASE WHEN liability_type = 'internal_business' THEN amount ELSE 0 END) AS internal_business
+                        SUM(CASE WHEN liability_type = 'internal_business' THEN amount ELSE 0 END) AS internal_business,
+                        SUM(CASE WHEN liability_type='external_business' THEN amount ELSE 0 END) AS external_business
                     FROM member_opening_liability_repayments
                     WHERE reversed_at IS NULL AND payment_date <= CURRENT_DATE
                     GROUP BY member_id
@@ -597,6 +598,7 @@ router.get(
                 compassionLoan: 0,
 
                 internalBusiness: 0,
+                externalBusiness:0,
 
                 targetSavings: 0,
                 ordinarySavings: 0,
@@ -676,6 +678,10 @@ router.get(
 
                             break;
 
+
+                        case "external_business_repayment":
+                            periodAllocations.externalBusiness += Number(row.total_amount||row.amount||0);
+                            break;
 
                         case "internal_business_repayment":
 

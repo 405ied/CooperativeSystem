@@ -484,7 +484,7 @@ if (
             normalLoan: legacyNormalLoanOutstanding,
             compassionLoan: legacyCompassionLoanOutstanding,
             internalBusiness: Math.max(0, Number(legacyRows[0]?.internal_business_outstanding || 0) - Number(legacyRepayments.internal_business || 0)),
-            externalBusiness: Number(legacyRows[0]?.external_business_outstanding || 0)
+            externalBusiness: Math.max(0,Number(legacyRows[0]?.external_business_outstanding || 0)-Number(legacyRepayments.external_business||0))
         },
 
         maximumAdditionalNormalLoan:

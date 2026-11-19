@@ -8,7 +8,7 @@ test('minimums allow savings only after every required channel is covered',()=>a
 test('insufficient deposit goes proportionally to monthly dues and no savings',()=>{assert.deepEqual(split(20000n,[20000n,10000n,10000n]),[10000n,5000n,5000n]);assert.deepEqual(allocationIssues(req(),{normalLoan:100,compassionLoan:50,internalBusiness:50},200),[]);assert.ok(allocationIssues(req(),{normalLoan:100,compassionLoan:50,internalBusiness:40,ordinarySavings:10},200).length);});
 test('already protected repayments count once',()=>{assert.deepEqual(allocationIssues(req(),{normalLoan:200,compassionLoan:100,internalBusiness:100},300,{normalLoan:100}),[]);});
 test('missing schedules block authorization with staff guidance',()=>{const r=req();r.issues=['Staff must set the remaining term.'];assert.deepEqual(allocationIssues(r,{},1000),r.issues);assert.throws(()=>planMonthlyDebt(r,10000n));});
-test('fallback covers minimums first, then clears remaining debts before savings',()=>{const p=planMonthlyDebt(req(),150000n);assert.equal(p.loanPayment,90000n);assert.equal(p.businessPayment,30000n);assert.equal(p.ordinarySavings,30000n);const q=planMonthlyDebt(req(),20000n);assert.equal(q.normalLoanPayment,10000n);assert.equal(q.compassionLoanPayment,5000n);assert.equal(q.businessPayment,5000n);assert.equal(q.ordinarySavings,0n);});
+test('fallback caps compassion at its period amount and clears other debts before savings',()=>{const p=planMonthlyDebt(req(),150000n);assert.equal(p.loanPayment,70000n);assert.equal(p.compassionLoanPayment,10000n);assert.equal(p.businessPayment,30000n);assert.equal(p.ordinarySavings,50000n);const q=planMonthlyDebt(req(),20000n);assert.equal(q.normalLoanPayment,10000n);assert.equal(q.compassionLoanPayment,5000n);assert.equal(q.businessPayment,5000n);assert.equal(q.ordinarySavings,0n);});
 test('rounding distributes every kobo exactly once',()=>{for(let n=1n;n<100n;n++){const p=split(n,[3n,7n,11n]);assert.equal(p.reduce((s,x)=>s+x,0n),n);}});
 test('member warnings agree with debt-only partial payment rules',async()=>{const {memberDebtIssues}=await import('../../frontend/src/utils/debtMinimums.mjs');const d={monthlyDebt:req(),distributableAmount:200,compulsoryAllocations:{}};assert.deepEqual(memberDebtIssues(d,{loanPayment:100,compassionLoanPayment:50,businessPayment:50}),[]);assert.ok(memberDebtIssues(d,{loanPayment:0,compassionLoanPayment:0,businessPayment:0,ordinarySavings:200}).length);});
 test('imported repayments reduce this periods minimum; reversals increase it',async()=>{
@@ -22,5 +22,49 @@ test('imported repayments reduce this periods minimum; reversals increase it',as
  if(sql.includes('FROM opening_debt_schedules'))return [[{liability_type:'normal_loan',principal_at_start:600,repaid_at_start:0,remaining_months:3,period_year:2026,period_month:10}]];
  throw Error('Unexpected query');
  }};const r=await getMonthlyDebt(c,1,'2026-10-29');assert.equal(r.minimums.normalLoan,expected);assert.equal(r.outstanding.normalLoan,600-paid);assert.deepEqual(r.issues,[]);
+ }
+});
+
+test('automatic allocation includes external opening debt and cannot overpay it',()=>{
+ const requirements={minimums:{externalBusiness:39158.34},outstanding:{externalBusiness:469900},issues:[]};
+ const p=planMonthlyDebt(requirements,965000n);assert.equal(p.externalBusinessPayment,965000n);assert.equal(p.ordinarySavings,0n);
+ const q=planMonthlyDebt(requirements,50000000n);assert.equal(q.externalBusinessPayment,46990000n);assert.equal(q.ordinarySavings,3010000n);
+ assert.ok(allocationIssues(requirements,{ordinarySavings:9650},9650).some(x=>x.includes('External')));
+});
+
+test('Ismail example caps compassion at 20000 and moves the extra to normal loan',()=>{
+ const r={minimums:{normalLoan:110731.25,compassionLoan:20000},outstanding:{normalLoan:885850,compassionLoan:60000},issues:[]};
+ const p=planMonthlyDebt(r,13165000n);assert.equal(p.compassionLoanPayment,2000000n);assert.equal(p.normalLoanPayment,11165000n);assert.equal(p.ordinarySavings,0n);
+});
+test('a subsequent deposit does not pay compassion again after the period amount is met',()=>{
+ const r={minimums:{normalLoan:0,compassionLoan:0},outstanding:{normalLoan:700000,compassionLoan:40000},issues:[]};
+ const p=planMonthlyDebt(r,100000n);assert.equal(p.compassionLoanPayment,0n);assert.equal(p.normalLoanPayment,100000n);
+});
+test('overdue compassion installments can exceed 20000 but receive no extra prepayment',()=>{
+ const r={minimums:{compassionLoan:40000},outstanding:{compassionLoan:60000},issues:[],compassionOverdue:true};
+ const p=planMonthlyDebt(r,5000000n);assert.equal(p.compassionLoanPayment,4000000n);assert.equal(p.ordinarySavings,1000000n);
+});
+test('automatic compassion preview rejects a stale over-limit amount',()=>{
+ const {automaticCompassionIssues}=require('../src/services/monthlyDebt');const r={minimums:{compassionLoan:20000}};
+ assert.equal(automaticCompassionIssues(r,{compassionLoan:20045.09}).length,1);assert.deepEqual(automaticCompassionIssues(r,{compassionLoan:20000}),[]);
+});
+
+test('non-defaulted compassion schedules above the standard 20000 limit require review',()=>{
+ const r={minimums:{compassionLoan:25000},outstanding:{compassionLoan:60000},issues:[],compassionOverdue:false};
+ assert.throws(()=>planMonthlyDebt(r,3000000n),{code:'COMPASSION_SCHEDULE_REVIEW'});
+ const {automaticCompassionIssues}=require('../src/services/monthlyDebt');assert.equal(automaticCompassionIssues(r,{compassionLoan:25000}).length,1);
+});
+
+test('imported compassion defaults are detected from prior-period unpaid installments',async()=>{
+ for(const [paid,expectedDue,overdue]of [[0,40000,true],[20000,20000,false],[30000,10000,false]]){
+ const c={query:async sql=>{
+  if(sql.includes('FROM cooperative_periods'))return [[{period_id:2,period_year:2026,period_month:11,start_date:'2026-11-21',end_date:'2026-12-20'}]];
+  if(sql.includes('FROM financing_installments'))return [[]];
+  if(sql.includes('FROM business_installments'))return [[{outstanding:0,minimum_due:0}]];
+  if(sql.includes('FROM member_opening_balances'))return [[{opening_balance_id:1,status:'posted',opening_date:'2026-09-30',normal_loan_outstanding:0,compassion_loan_outstanding:60000,internal_business_outstanding:0,external_business_outstanding:0}]];
+  if(sql.includes('FROM member_opening_liability_repayments'))return [[{liability_type:'compassion_loan',amount:paid}]];
+  if(sql.includes('FROM opening_debt_schedules'))return [[{liability_type:'compassion_loan',principal_at_start:60000,repaid_at_start:0,remaining_months:3,period_year:2026,period_month:10}]];
+  throw Error('Unexpected query');
+ }};const r=await getMonthlyDebt(c,1,'2026-11-29');assert.equal(r.minimums.compassionLoan,expectedDue);assert.equal(r.compassionOverdue,overdue);const p=planMonthlyDebt(r,5000000n);assert.equal(p.compassionLoanPayment,BigInt(expectedDue*100));
  }
 });

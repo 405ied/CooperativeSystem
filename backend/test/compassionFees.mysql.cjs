@@ -26,7 +26,7 @@ async function applyFile(name){const text=fs.readFileSync(path.join(base,'sql',n
  'CREATE TABLE financing_installments(installment_id BIGINT PRIMARY KEY,financing_id BIGINT,total_due DECIMAL(15,2),amount_paid DECIMAL(15,2),due_date DATE) ENGINE=InnoDB',
  'CREATE TABLE business_transactions(business_id BIGINT PRIMARY KEY,member_id BIGINT,business_type VARCHAR(20),status VARCHAR(20)) ENGINE=InnoDB',
  'CREATE TABLE business_installments(installment_id BIGINT PRIMARY KEY,business_id BIGINT,amount_due DECIMAL(15,2),amount_paid DECIMAL(15,2),due_date DATE) ENGINE=InnoDB',
- 'CREATE TABLE member_opening_balances(opening_balance_id BIGINT PRIMARY KEY,member_id BIGINT,status VARCHAR(20),effective_date DATE,normal_loan_outstanding DECIMAL(15,2),compassion_loan_outstanding DECIMAL(15,2),internal_business_outstanding DECIMAL(15,2)) ENGINE=InnoDB'
+ 'CREATE TABLE member_opening_balances(opening_balance_id BIGINT PRIMARY KEY,member_id BIGINT,status VARCHAR(20),effective_date DATE,normal_loan_outstanding DECIMAL(15,2),compassion_loan_outstanding DECIMAL(15,2),internal_business_outstanding DECIMAL(15,2),external_business_outstanding DECIMAL(15,2)) ENGINE=InnoDB'
  ])await pool.query(sql);
  const {pendingLoanResetSql}=require(base+'/src/services/loanAllocations');
  async function checkReset(){
@@ -45,6 +45,8 @@ async function applyFile(name){const text=fs.readFileSync(path.join(base,'sql',n
  async function invoke(method,route,body={},params={}){const layer=router.stack.find(x=>x.route?.path===route&&x.route.methods[method]);assert.ok(layer);let status=200,data;await layer.route.stack.at(-1).handle({member:{memberId:1},body,params},{status(code){status=code;return this;},json(value){data=value;return this;}});return {status,data};}
  let r=await invoke('get','/contribution-instruction');assert.equal(r.data.supportsSeparateLoanAllocation,false);console.log('PASS: feature reports unavailable before the schema migration.');
  await applyFile('035_separate_compassion_allocations.sql');
+ await applyFile('037_opening_debt_schedules.sql');
+ await applyFile('038_external_opening_repayments.sql');
  await checkReset();console.log('PASS: reversal reset SQL works after migration.');
  let [[legacy]]=await pool.query('SELECT loan_payment,compassion_loan_payment,loan_allocation_mode FROM member_contribution_instructions WHERE member_id=1');assert.equal(legacy.loan_payment,'100.00');assert.equal(legacy.compassion_loan_payment,'0.00');assert.equal(legacy.loan_allocation_mode,'combined');
  let [[pending]]=await pool.query('SELECT loan_payment,compassion_loan_payment,loan_allocation_mode FROM pending_member_deposits');assert.equal(pending.loan_payment,'70.00');assert.equal(pending.loan_allocation_mode,'combined');console.log('PASS: migration preserves legacy amounts and combined semantics.');

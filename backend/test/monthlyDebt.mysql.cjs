@@ -27,6 +27,9 @@ const schema='coop_monthly_test_'+crypto.randomBytes(8).toString('hex'),config=a
  const [[clock]]=await pool.query("SELECT DATE_FORMAT(CURDATE(),'%Y-%m-%d') AS today");const today=clock.today;
  let r=await getMonthlyDebt(pool,1,today);assert.ok(r.issues.length);console.log('PASS missing schedule fails closed before migration.');
  const migration=fs.readFileSync(base+'/sql/037_opening_debt_schedules.sql','utf8');await pool.query(migration);await pool.query(migration);
+ await pool.query('ALTER TABLE member_opening_balances ADD COLUMN external_business_outstanding DECIMAL(15,2) DEFAULT 0');
+ await pool.query('CREATE TABLE member_contribution_instructions(instruction_id BIGINT PRIMARY KEY) ENGINE=InnoDB');
+ for(const statement of fs.readFileSync(base+'/sql/038_external_opening_repayments.sql','utf8').split(';').map(x=>x.trim()).filter(Boolean))await pool.query(statement);
  const Module=require('node:module'),original=Module._load,paths=['../src/routes/memberPortal','../src/routes/openingBalances'].map(x=>require.resolve(x));let member,staff;
  try{Module._load=function(request,parent,isMain){if(paths.includes(parent?.filename)&&request==='../db')return pool;return original.call(this,request,parent,isMain);};member=require(paths[0]);staff=require(paths[1]);}finally{Module._load=original;}
  async function invoke(router,method,route,body={},params={}){let code=200,data;await router.stack.find(x=>x.route?.path===route&&x.route.methods[method]).route.stack.at(-1).handle({member:{memberId:1},user:{userId:1},body,params},{status(n){code=n;return this},json(x){data=x;return this}});return {code,data};}
@@ -34,7 +37,7 @@ const schema='coop_monthly_test_'+crypto.randomBytes(8).toString('hex'),config=a
  assert.equal((await save('normal_loan',{remainingMonths:0})).code,400);
  for(const type of ['normal_loan','compassion_loan','internal_business'])assert.equal((await save(type)).code,200);
  assert.equal((await save('normal_loan')).code,409);console.log('PASS schedule setup is validated, audited and version protected.');
- r=await getMonthlyDebt(pool,1,today);assert.deepEqual(r.minimums,{normalLoan:200,compassionLoan:100,internalBusiness:100});assert.deepEqual(r.issues,[]);
+ r=await getMonthlyDebt(pool,1,today);assert.deepEqual(r.minimums,{normalLoan:200,compassionLoan:100,internalBusiness:100,externalBusiness:0});assert.deepEqual(r.issues,[]);
  const authorize=body=>invoke(member,'put','/pending-deposits/:pendingDepositId/allocation',{loanAllocationMode:'separate',...body},{pendingDepositId:1});
  assert.equal((await authorize({ordinarySavings:1000})).code,422);
  assert.equal((await authorize({loanPayment:300,businessPayment:100,ordinarySavings:600})).code,422);console.log('PASS savings-only and omitted-compassion allocations are rejected.');
@@ -50,6 +53,17 @@ const schema='coop_monthly_test_'+crypto.randomBytes(8).toString('hex'),config=a
  await pool.query("INSERT INTO financing_accounts VALUES(2,2,1,'active')");await pool.query('INSERT INTO financing_installments VALUES(2,2,500,50,CURDATE())');await pool.query("INSERT INTO business_transactions VALUES(2,2,'internal','active')");await pool.query('INSERT INTO business_installments VALUES(2,2,100,20,CURDATE())');
  r=await getMonthlyDebt(pool,2,today);assert.equal(r.minimums.normalLoan,450);assert.equal(r.minimums.internalBusiness,80);assert.deepEqual(r.issues,[]);console.log('PASS native installment schedules enforce their remaining amounts.');
  await pool.query('UPDATE member_opening_balances SET effective_date=DATE_ADD(CURDATE(),INTERVAL 1 DAY)');r=await getMonthlyDebt(pool,1,today);assert.ok(r.issues.some(x=>x.includes('dated after this deposit')));console.log('PASS a later-dated opening balance cannot silently receive an earlier deposit.');
- const [[audit]]=await pool.query("SELECT COUNT(*) n FROM audit_logs WHERE action='set_opening_debt_schedule'");assert.equal(Number(audit.n),4);console.log('11 isolated monthly-debt integration checks passed.');
+ await pool.query('UPDATE member_opening_balances SET effective_date=DATE_SUB(CURDATE(),INTERVAL 2 DAY),normal_loan_outstanding=0,compassion_loan_outstanding=0,internal_business_outstanding=0,external_business_outstanding=469900');
+ r=await getMonthlyDebt(pool,1,today);assert.ok(r.issues.some(x=>x.includes('External')));
+ assert.equal((await save('external_business',{remainingMonths:12})).code,200);
+ r=await getMonthlyDebt(pool,1,today);assert.equal(r.minimums.externalBusiness,39158.34);assert.equal(r.outstanding.externalBusiness,469900);
+ await pool.query("UPDATE pending_member_deposits SET amount=9650,distributable_amount=9650,status='awaiting_member',member_authorized_at=NULL");
+ assert.equal((await authorize({ordinarySavings:9650})).code,422);assert.equal((await authorize({externalBusinessPayment:9650})).code,200);
+ console.log('PASS external debt is scheduled and requires the available partial payment instead of savings.');
+ await pool.query("INSERT INTO member_opening_liability_repayments VALUES(2,1,1,'external_business',9650,CURDATE(),NULL)");
+ r=await getMonthlyDebt(pool,1,today);assert.equal(r.outstanding.externalBusiness,460250);assert.equal(r.minimums.externalBusiness,29508.34);
+ await pool.query('UPDATE member_opening_liability_repayments SET reversed_at=NOW() WHERE repayment_id=2');r=await getMonthlyDebt(pool,1,today);assert.equal(r.outstanding.externalBusiness,469900);
+ console.log('PASS external repayments reduce the remaining debt and reversal restores it.');
+ const [[audit]]=await pool.query("SELECT COUNT(*) n FROM audit_logs WHERE action='set_opening_debt_schedule'");assert.equal(Number(audit.n),5);console.log('13 isolated monthly-debt integration checks passed.');
 }catch(e){console.log(JSON.stringify({error:e.code||e.name,message:e.name==='AssertionError'?e.message:'Isolated synthetic test failed.'}));process.exitCode=1;}
 finally{if(pool)await pool.end();if(created&&/^coop_monthly_test_[a-f0-9]{16}$/.test(schema)){await appPool.query('DROP DATABASE `'+schema+'`');console.log('Synthetic database removed.');}await appPool.end();}})();

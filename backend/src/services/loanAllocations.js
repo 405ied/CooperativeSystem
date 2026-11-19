@@ -1,5 +1,5 @@
 const {kobo,naira,FinancialValidationError}=require('./shareCapital');
-const ALLOCATION_FIELDS=['loanPayment','compassionLoanPayment','businessPayment','targetSavings','ordinarySavings'];
+const ALLOCATION_FIELDS=['loanPayment','compassionLoanPayment','businessPayment','externalBusinessPayment','targetSavings','ordinarySavings'];
 function loanMode(instructions={}) {
     if(instructions.loanAllocationMode && !['combined','separate'].includes(instructions.loanAllocationMode))throw new FinancialValidationError('Choose a valid loan allocation mode.','INVALID_ALLOCATION_MODE');
     if(instructions.loanAllocationMode==='combined'){if(kobo(instructions.compassionLoanPayment||0)>0n)throw new FinancialValidationError('A separate compassion amount requires separate loan allocation.','INVALID_ALLOCATION_MODE');return 'combined';}
@@ -28,6 +28,7 @@ function pendingDepositInstructions(deposit,compulsory={}) {
         loanPayment:Number(deposit.loan_payment||0)+Number(compulsory.normalLoan||0)+(mode==='combined'?Number(compulsory.compassionLoan||0):0),
         compassionLoanPayment:Number(deposit.compassion_loan_payment||0)+(mode==='separate'?Number(compulsory.compassionLoan||0):0),
         businessPayment:Number(deposit.business_payment||0)+Number(compulsory.internalBusiness||0),
+        externalBusinessPayment:Number(deposit.external_business_payment||0)+Number(compulsory.externalBusiness||0),
         targetSavings:Number(deposit.target_savings||0),ordinarySavings:Number(deposit.ordinary_savings||0)};
 }
 module.exports={ALLOCATION_FIELDS,loanMode,allocationValues,loanBudgets,loanAllocationIssues,pendingDepositInstructions};
@@ -37,7 +38,7 @@ module.exports={ALLOCATION_FIELDS,loanMode,allocationValues,loanBudgets,loanAllo
 async function pendingLoanResetSql(connection) {
     const [,fields]=await connection.query('SELECT * FROM pending_member_deposits LIMIT 0');
     const names=new Set(fields.map(field=>field.name));
-    return [names.has('compassion_loan_payment')?'compassion_loan_payment = 0.00':null,
+    return [names.has('external_business_payment')?'external_business_payment = 0.00':null,names.has('compassion_loan_payment')?'compassion_loan_payment = 0.00':null,
         names.has('loan_allocation_mode')?"loan_allocation_mode = 'combined'":null]
         .filter(Boolean).map(fragment=>fragment+', ').join('');
 }

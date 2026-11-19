@@ -1,5 +1,6 @@
+const {FinancialValidationError,kobo,naira}=require("../services/shareCapital");
 const {isAutomaticPrepared}=require("../services/automaticReview");
-const {getMonthlyDebt,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
+const {getMonthlyDebt,automaticCompassionIssues,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
 const {onboardingFulfilled}=require("../services/onboardingEligibility");
 const {loanMode,loanBudgets,loanAllocationIssues,pendingDepositInstructions,pendingLoanResetSql} = require("../services/loanAllocations");
 const {lockDepositPeriod,periodDeadlineSql} = require("../services/pendingDepositControls");
@@ -117,6 +118,7 @@ const postMemberPayment = async (req, res, execution = {}) => {
                         compassionLoanPayment: Number(standingRows[0].compassion_loan_payment || 0),
                         loanAllocationMode: standingRows[0].loan_allocation_mode || "combined",
                         businessPayment: Number(standingRows[0].business_payment),
+                        externalBusinessPayment:Number(standingRows[0].external_business_payment||0),
                         targetSavings: Number(standingRows[0].target_savings),
                         ordinarySavings: Number(standingRows[0].ordinary_savings)
                     };
@@ -137,6 +139,7 @@ const postMemberPayment = async (req, res, execution = {}) => {
                 normalLoan: 0,
                 compassionLoan: 0,
                 internalBusiness: 0,
+                externalBusiness:0,
 
                 targetSavings: 0,
                 ordinarySavings: 0
@@ -406,6 +409,7 @@ const postMemberPayment = async (req, res, execution = {}) => {
                     WHERE account_code IN (
                         '1100',
                         '1110',
+                        '1120',
                         '1130',
                         '2010',
                         '2020',
@@ -3131,6 +3135,25 @@ if (
             |
             */
 
+            // External imported debt is a receivable, not an ordinary-savings credit.
+            const externalRequested=Number(naira(kobo(instructions.externalBusinessPayment||0)));
+            if(externalRequested>0 && remainingKobo>0){
+                if(!gl['1120'])throw new FinancialValidationError('External Business Receivable 1120 is not configured.','EXTERNAL_RECEIVABLE_MISSING');
+                const [externalOpenings]=await connection.query(`SELECT opening_balance_id,external_business_outstanding FROM member_opening_balances WHERE member_id=? AND status='posted' AND effective_date<=? LIMIT 1 FOR UPDATE`,[memberId,paymentDate]);
+                const external=externalOpenings[0];
+                if(external){
+                    const [[paid]]=await connection.query("SELECT COALESCE(SUM(amount),0) AS amount_paid FROM member_opening_liability_repayments WHERE opening_balance_id=? AND liability_type='external_business' AND reversed_at IS NULL",[external.opening_balance_id]);
+                    const outstanding=Math.max(0,Number(external.external_business_outstanding)-Number(paid.amount_paid));
+                    const amount=allocateAvailable(Math.min(externalRequested,outstanding));
+                    if(amount>0){
+                        await addReceiptAllocation({allocationType:'external_business_repayment',amount});
+                        await connection.query("INSERT INTO member_opening_liability_repayments(opening_balance_id,member_id,receipt_id,liability_type,amount,payment_date) VALUES(?,?,?,'external_business',?,?)",[external.opening_balance_id,memberId,receiptId,amount,paymentDate]);
+                        await creditGl(gl['1120'],amount,'Opening external business/loan repayment');
+                        allocations.externalBusiness=amount;
+                    }
+                }
+            }
+
             const requestedTargetSavings =
                 Math.max(
                     0,
@@ -3259,16 +3282,18 @@ if (
                 );
             }
 
-            const monthlyIssues=monthlyAllocationIssues(monthlyRequirements,allocations,monthlyAvailable);
+            const monthlyIssues=[...monthlyAllocationIssues(monthlyRequirements,allocations,monthlyAvailable),...(execution.automaticAllocation?automaticCompassionIssues(monthlyRequirements,allocations):[])];
             if(!req.body.previewOnly && monthlyIssues.length){
                 await connection.rollback();return res.status(422).json({success:false,code:'MONTHLY_DEBT_MINIMUM',message:monthlyIssues.join(' '),requirements:monthlyRequirements});
             }
             if (req.body.requireRequestedAllocations === true) {
+                const requestedExternal=Number(instructions.externalBusinessPayment||0);
                 const requestedBusiness = Number(instructions.businessPayment || 0);
                 const appliedBusiness = Number(allocations.internalBusiness || 0);
                 const requestedTargetSavings = Number(instructions.targetSavings || 0);
                 const appliedTargetSavings = Number(allocations.targetSavings || 0);
                 const allocationIssues = loanAllocationIssues(instructions, allocations);
+                if(Number(allocations.externalBusiness||0)+0.009<requestedExternal)allocationIssues.push(`External loan/business requested ${requestedExternal.toFixed(2)} but only ${Number(allocations.externalBusiness||0).toFixed(2)} could be applied.`);
 
                 if (appliedBusiness + 0.009 < requestedBusiness) allocationIssues.push(`Internal business repayment requested ${requestedBusiness.toFixed(2)} but only ${appliedBusiness.toFixed(2)} could be applied.`);
                 if (appliedTargetSavings + 0.009 < requestedTargetSavings) allocationIssues.push(`Iléya or Ramadan savings requested ${requestedTargetSavings.toFixed(2)} but only ${appliedTargetSavings.toFixed(2)} could be applied.`);
@@ -3372,6 +3397,7 @@ if (
 },
 
                     memberInstructions: {
+                        externalBusinessPayment:Number(instructions.externalBusinessPayment||0),
                         compassionLoanPayment: Number(instructions.compassionLoanPayment || 0),
                         loanAllocationMode: loanMode(instructions),
                         loanPayment:
@@ -5297,7 +5323,7 @@ router.get("/pending-deposits", authenticateToken,
             amount: Number(row.amount), protectedAmount: Number(row.protected_amount),
             distributableAmount: Number(row.distributable_amount), compulsoryAllocations: row.compulsory_allocations,
             externalReference: row.external_reference,
-            loanPayment: Number(row.loan_payment), compassionLoanPayment: Number(row.compassion_loan_payment || 0), loanAllocationMode: row.loan_allocation_mode || "combined", businessPayment: Number(row.business_payment),
+            loanPayment: Number(row.loan_payment), compassionLoanPayment: Number(row.compassion_loan_payment || 0), loanAllocationMode: row.loan_allocation_mode || "combined", externalBusinessPayment:Number(row.external_business_payment||0),businessPayment: Number(row.business_payment),
             targetSavings: Number(row.target_savings), ordinarySavings: Number(row.ordinary_savings),
             status: row.status, allocationDueAt: new Date(Number(row.period_deadline_ms)).toISOString(), automaticAllocationAt: new Date(Number(row.automatic_at_ms)).toISOString(), automaticEligible: Boolean(row.automatic_eligible), automaticReviewRequired: row.status==='awaiting_member' && Boolean(row.last_auto_failure)
         })) });
@@ -5342,20 +5368,21 @@ router.post("/pending-deposits/:pendingDepositId/preview-allocation", authentica
                 scheduledAllocationOverride: true,
                 disableStandingInstruction: true,
                 previewOnly: true
-            } }, previewResponse);
+            } }, previewResponse,{automaticAllocation:await isAutomaticPrepared(pool,deposit)});
             if (previewStatus >= 400 || !previewBody?.success) return res.status(previewStatus).json(previewBody || { success: false, message: "Unable to preview this allocation." });
 
             const allocations = previewBody.preview.allocations || {};
             const fullInstructions = pendingDepositInstructions(deposit, compulsory);
-            const requested = Object.fromEntries(["loanPayment","compassionLoanPayment","businessPayment","targetSavings","ordinarySavings"].map(key=>[key,fullInstructions[key]]));
+            const requested = Object.fromEntries(["loanPayment","compassionLoanPayment","businessPayment","externalBusinessPayment","targetSavings","ordinarySavings"].map(key=>[key,fullInstructions[key]]));
             const applied = {
                 loanPayment: fullInstructions.loanAllocationMode === "combined" ? Number((Number(allocations.normalLoan || 0) + Number(allocations.compassionLoan || 0)).toFixed(2)) : Number(allocations.normalLoan || 0),
                 compassionLoanPayment: fullInstructions.loanAllocationMode === "combined" ? 0 : Number(allocations.compassionLoan || 0),
-                businessPayment: Number(allocations.internalBusiness || 0),
+                externalBusinessPayment:Number(allocations.externalBusiness||0),businessPayment: Number(allocations.internalBusiness || 0),
                 targetSavings: Number(allocations.targetSavings || 0),
                 ordinarySavings: Number(allocations.ordinarySavings || 0)
             };
             const issues = [...loanAllocationIssues(fullInstructions, allocations),...(previewBody.preview.monthlyDebtIssues||[])];
+            if(applied.externalBusinessPayment+0.009<requested.externalBusinessPayment)issues.push("External loan/business repayment cannot be fully applied.");
 
             if (applied.businessPayment + 0.009 < requested.businessPayment) issues.push(`Internal business repayment requested ${requested.businessPayment.toFixed(2)} but only ${applied.businessPayment.toFixed(2)} can be applied.`);
             if (applied.targetSavings + 0.009 < requested.targetSavings) issues.push(`Iléya or Ramadan savings requested ${requested.targetSavings.toFixed(2)} but only ${applied.targetSavings.toFixed(2)} can be applied.`);

@@ -6887,7 +6887,7 @@ router.get(
                 const openingNormalLoanOutstanding = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.normal_loan_outstanding || 0) - openingLiabilityPaidAsOf("normal_loan", period.end_date)) : 0;
                 const openingCompassionLoanOutstanding = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.compassion_loan_outstanding || 0) - openingLiabilityPaidAsOf("compassion_loan", period.end_date)) : 0;
                 const openingInternalBusinessOutstanding = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.internal_business_outstanding || 0) - openingLiabilityPaidAsOf("internal_business", period.end_date)) : 0;
-                const openingExternalBusinessOutstanding = openingBalanceApplies ? Number(uploadedOpeningBalance.external_business_outstanding || 0) : 0;
+                const openingExternalBusinessOutstanding = openingBalanceApplies ? Math.max(0,Number(uploadedOpeningBalance.external_business_outstanding || 0)-openingLiabilityPaidAsOf("external_business",period.end_date)) : 0;
                 const openingOtherMemberLiability = openingBalanceApplies ? Number(uploadedOpeningBalance.other_member_liability || 0) : 0;
                 const openingDevelopmentLevyArrears = openingBalanceApplies ? Math.max(0, Number(uploadedOpeningBalance.development_levy_arrears || 0) - openingLiabilityPaidAsOf("development_levy_arrears", period.end_date)) : 0;
 
@@ -7277,7 +7277,7 @@ router.get(
                 normalLoan: Number((currentLoans.normal + Math.max(0, Number(currentOpening.normal_loan_outstanding || 0) - openingLiabilityPaidAsOf("normal_loan", reportDate))).toFixed(2)),
                 compassionLoan: Number((currentLoans.compassion + Math.max(0, Number(currentOpening.compassion_loan_outstanding || 0) - openingLiabilityPaidAsOf("compassion_loan", reportDate))).toFixed(2)),
                 internalBusiness: Number((Number(currentBusinessRows[0]?.outstanding || 0) + Math.max(0, Number(currentOpening.internal_business_outstanding || 0) - openingLiabilityPaidAsOf("internal_business", reportDate))).toFixed(2)),
-                externalBusiness: Number(Number(currentOpening.external_business_outstanding || 0).toFixed(2)),
+                externalBusiness: Number(Math.max(0,Number(currentOpening.external_business_outstanding || 0)-openingLiabilityPaidAsOf("external_business",reportDate)).toFixed(2)),
                 otherMemberLiability: Number(Number(currentOpening.other_member_liability || 0).toFixed(2)),
                 developmentLevyArrears: Math.max(0, Number(currentOpening.development_levy_arrears || 0) - openingLiabilityPaidAsOf("development_levy_arrears", reportDate)),
                 developmentLevy: Number(Number(currentLevyRows[0]?.outstanding || 0).toFixed(2))

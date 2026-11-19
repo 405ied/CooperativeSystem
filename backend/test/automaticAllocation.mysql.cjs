@@ -36,13 +36,18 @@ async function reviewPoster(req,res,execution){
   await c.query('INSERT INTO journal_line_items(journal_id,debit,credit) VALUES(99,100,0),(99,0,100)');
   await c.query('UPDATE financing_installments SET amount_paid=amount_paid+1 WHERE installment_id=1');
   await c.query('ROLLBACK TO SAVEPOINT auto_plan_preview');
-  return res.json({success:true,preview:{monthlyDebtIssues:[],allocations:{feasibilityLevy:10,normalLoan:plan.loanPayment,compassionLoan:plan.compassionLoanPayment,internalBusiness:plan.businessPayment,targetSavings:0,ordinarySavings:plan.ordinarySavings}}});
+  return res.json({success:true,preview:{monthlyDebtIssues:[],allocations:{feasibilityLevy:10,normalLoan:plan.loanPayment,compassionLoan:plan.compassionLoanPayment,internalBusiness:plan.businessPayment,externalBusiness:plan.externalBusinessPayment||0,targetSavings:0,ordinarySavings:plan.ordinarySavings}}});
  }
  const plan=execution.planInstructions?await execution.planInstructions({availableKobo:9000n,monthlyRequirements:{minimums:{normalLoan:10,compassionLoan:0,internalBusiness:20},outstanding:{normalLoan:600,compassionLoan:0,internalBusiness:400},issues:[]}}):req.body.instructions;
  const [receipt]=await c.query("INSERT INTO receipts(amount,status) VALUES(100,'posted')");const id=receipt.insertId;
  await c.query('INSERT INTO journal_line_items(journal_id,debit,credit) VALUES(?,100,0),(?,0,100)',[id,id]);
- for(const amount of [10,plan.loanPayment,plan.compassionLoanPayment,plan.businessPayment,plan.ordinarySavings])if(amount)await c.query('INSERT INTO receipt_allocations(receipt_id,amount) VALUES(?,?)',[id,amount]);
- return res.json({success:true,receipt:{receiptId:id,journalId:id,allocations:{normalLoan:plan.loanPayment,compassionLoan:plan.compassionLoanPayment,internalBusiness:plan.businessPayment,ordinarySavings:plan.ordinarySavings,targetSavings:0,feasibilityLevy:10}}});
+ for(const amount of [10,plan.loanPayment,plan.compassionLoanPayment,plan.businessPayment,plan.externalBusinessPayment,plan.ordinarySavings])if(amount)await c.query('INSERT INTO receipt_allocations(receipt_id,amount) VALUES(?,?)',[id,amount]);
+ return res.json({success:true,receipt:{receiptId:id,journalId:id,allocations:{normalLoan:plan.loanPayment,compassionLoan:plan.compassionLoanPayment,internalBusiness:plan.businessPayment,externalBusiness:plan.externalBusinessPayment||0,ordinarySavings:plan.ordinarySavings,targetSavings:0,feasibilityLevy:10}}});
+}
+async function externalReviewPoster(req,res,execution){
+ const original=execution.planInstructions;
+ execution.planInstructions=opts=>original({...opts,monthlyRequirements:{minimums:{externalBusiness:100},outstanding:{externalBusiness:469900},issues:[]}});
+ return reviewPoster(req,res,execution);
 }
 const prepare=options=>prepareAutomaticAllocation({pool,id:1,postPayment:reviewPoster,...options});
 const finalize=options=>finalizePendingDeposit({pool,id:1,automatic:true,postPayment:poster,...options});
@@ -68,7 +73,7 @@ async function count(table){const [[r]]=await pool.query('SELECT COUNT(*) AS n F
   'CREATE TABLE member_opening_liability_repayments(repayment_id BIGINT PRIMARY KEY AUTO_INCREMENT,opening_balance_id BIGINT,member_id BIGINT,liability_type VARCHAR(40),amount DECIMAL(18,2),reversed_at DATETIME) ENGINE=InnoDB',
   'INSERT INTO members VALUES(1)',"INSERT INTO financing_products VALUES(1,'QH-001')","INSERT INTO financing_accounts VALUES(1,1,1,'active')","INSERT INTO business_transactions VALUES(1,1,'internal','active')"
  ];for(const sql of definitions)await pool.query(sql);
- await pool.query("ALTER TABLE pending_member_deposits ADD COLUMN compassion_loan_payment DECIMAL(15,2) DEFAULT 0,ADD COLUMN loan_allocation_mode VARCHAR(20) DEFAULT 'combined',ADD COLUMN protected_amount DECIMAL(15,2) DEFAULT 10,ADD COLUMN distributable_amount DECIMAL(15,2) DEFAULT 90");
+ await pool.query("ALTER TABLE pending_member_deposits ADD COLUMN compassion_loan_payment DECIMAL(15,2) DEFAULT 0,ADD COLUMN loan_allocation_mode VARCHAR(20) DEFAULT 'combined',ADD COLUMN external_business_payment DECIMAL(15,2) DEFAULT 0,ADD COLUMN protected_amount DECIMAL(15,2) DEFAULT 10,ADD COLUMN distributable_amount DECIMAL(15,2) DEFAULT 90");
  const checks=[
   ['proportional allocation and balanced journal commit with pending state',async()=>{await reset();const r=await finalize();assert.equal(r.allocation.normalLoan,54);assert.equal(r.allocation.internalBusiness,36);assert.equal(r.allocation.ordinarySavings,0);const [[pd]]=await pool.query('SELECT status,receipt_id,member_authorized_at FROM pending_member_deposits');assert.equal(pd.status,'posted');assert.equal(pd.receipt_id,r.receiptId);assert.equal(pd.member_authorized_at,null);assert.equal(await count('audit_logs'),1);}],
   ['closed periods reject posting before any financial write',async()=>{await reset();await pool.query("UPDATE cooperative_periods SET status='closed'");await assert.rejects(finalize(),{code:'ALLOCATION_PERIOD_CLOSED'});assert.equal(await count('receipts'),0);}],
@@ -97,6 +102,9 @@ async function count(table){const [[r]]=await pool.query('SELECT COUNT(*) AS n F
 
  ,['changed balances require automatic preparation again before final posting',async()=>{await reset();await prepare();const changed=async(req,res,execution)=>{const original=execution.planInstructions;execution.planInstructions=opts=>original({...opts,monthlyRequirements:{minimums:{normalLoan:10,compassionLoan:0,internalBusiness:20},outstanding:{normalLoan:700,compassionLoan:0,internalBusiness:400},issues:[]}});return reviewPoster(req,res,execution);};await assert.rejects(finalizePendingDeposit({pool,id:1,postPayment:changed,automatic:false}),{code:'AUTO_ALLOCATION_CHANGED'});assert.equal(await count('receipts'),0);}]
  ,['automatic preparation audit failure rolls back the pending allocation',async()=>{await reset();await pool.query('RENAME TABLE audit_logs TO audit_logs_hold');try{await assert.rejects(prepare());}finally{await pool.query('RENAME TABLE audit_logs_hold TO audit_logs');}const [[d]]=await pool.query('SELECT status FROM pending_member_deposits');assert.equal(d.status,'awaiting_member');assert.equal(await count('receipts'),0);assert.equal(await count('journal_line_items'),0);}]
+
+ ,['external debt prepares the available balance as external repayment, not savings',async()=>{await reset();await prepare({postPayment:externalReviewPoster});const [[d]]=await pool.query('SELECT external_business_payment,ordinary_savings FROM pending_member_deposits');assert.equal(Number(d.external_business_payment),90);assert.equal(Number(d.ordinary_savings),0);assert.equal(await count('receipts'),0);}]
+ ,['external prepared repayment remains intact through staff final posting',async()=>{await reset();await prepare({postPayment:externalReviewPoster});const result=await finalizePendingDeposit({pool,id:1,postPayment:externalReviewPoster,automatic:false});assert.equal(result.allocation.externalBusiness,90);assert.equal(result.allocation.ordinarySavings,0);assert.equal(result.source,'staff_approved_automatic');assert.equal(await count('receipts'),1);}]
  ];const selected=process.env.AUTO_TEST_FILTER?checks.filter(([name])=>name.includes(process.env.AUTO_TEST_FILTER)):checks;for(const [name,check]of selected){await check();console.log('PASS: '+name);}console.log(selected.length+' isolated MySQL checks passed.');
 }catch(error){console.log(JSON.stringify({error:error.code||error.name,message:error.message.slice(0,300)}));process.exitCode=1;}
 finally{if(pool)await pool.end();if(created&&/^coop_auto_test_[a-f0-9]{16}$/.test(schema)){await appPool.query('DROP DATABASE `'+schema+'`');console.log('Synthetic schema removed.');}await appPool.end();}})();

@@ -1,5 +1,5 @@
 const {kobo,naira,FinancialValidationError}=require('./shareCapital');
-const CHANNELS=[['normal_loan','normalLoan','loanPayment','normal_loan_outstanding','Normal loan'],['compassion_loan','compassionLoan','compassionLoanPayment','compassion_loan_outstanding','Compassion loan'],['internal_business','internalBusiness','businessPayment','internal_business_outstanding','Internal business']];
+const CHANNELS=[['normal_loan','normalLoan','loanPayment','normal_loan_outstanding','Normal loan'],['compassion_loan','compassionLoan','compassionLoanPayment','compassion_loan_outstanding','Compassion loan'],['internal_business','internalBusiness','businessPayment','internal_business_outstanding','Internal business'],['external_business','externalBusiness','externalBusinessPayment','external_business_outstanding','External loan/business']];
 const positive=x=>x>0n?x:0n,minimum=(a,b)=>a<b?a:b;
 const money=x=>Number(naira(x));
 function periodIndex(year,month){return Number(year)*12+Number(month)-1;}
@@ -26,18 +26,19 @@ function allocationIssues(requirements,allocations,available,compulsory={}){
 }
 function planMonthlyDebt(requirements,available){
  if(requirements.issues.length)throw new FinancialValidationError(requirements.issues.join(' '),'DEBT_SCHEDULE_REQUIRED');
+ if(!requirements.compassionOverdue && kobo(requirements.minimums.compassionLoan||0)>2000000n)throw new FinancialValidationError('The compassion-loan schedule exceeds the standard NGN 20,000 monthly limit. Staff must verify the remaining term before automatic allocation.','COMPASSION_SCHEDULE_REVIEW');
  const due=CHANNELS.map(([,key])=>kobo(requirements.minimums[key]));const balances=CHANNELS.map(([,key])=>kobo(requirements.outstanding[key]));
  const total=due.reduce((s,x)=>s+x,0n);let parts=total>available?split(available,due):due;
  let left=available-parts.reduce((s,x)=>s+x,0n);
- if(left){const extra=balances.map((x,i)=>positive(x-parts[i])),sum=extra.reduce((s,x)=>s+x,0n);const added=split(minimum(left,sum),extra);parts=parts.map((x,i)=>x+added[i]);left-=added.reduce((s,x)=>s+x,0n);}
- return {loanPayment:parts[0]+parts[1],normalLoanPayment:parts[0],compassionLoanPayment:parts[1],businessPayment:parts[2],targetSavings:0n,ordinarySavings:left};
+ if(left){const extra=balances.map((x,i)=>CHANNELS[i][1]==='compassionLoan'?0n:positive(x-parts[i])),sum=extra.reduce((s,x)=>s+x,0n);const added=split(minimum(left,sum),extra);parts=parts.map((x,i)=>x+added[i]);left-=added.reduce((s,x)=>s+x,0n);}
+ return {loanPayment:parts[0]+parts[1],normalLoanPayment:parts[0],compassionLoanPayment:parts[1],businessPayment:parts[2],externalBusinessPayment:parts[3],targetSavings:0n,ordinarySavings:left};
 }
 async function getMonthlyDebt(connection,memberId,paymentDate){
  const [[period]]=await connection.query("SELECT period_id,period_year,period_month,DATE_FORMAT(start_date,'%Y-%m-%d') AS start_date,DATE_FORMAT(end_date,'%Y-%m-%d') AS end_date FROM cooperative_periods WHERE ? BETWEEN start_date AND end_date LIMIT 1",[paymentDate]);
  if(!period)throw new FinancialValidationError('No cooperative period exists for this deposit.','ALLOCATION_PERIOD_MISSING');
- const result={periodId:period.period_id,minimums:{normalLoan:0,compassionLoan:0,internalBusiness:0},outstanding:{normalLoan:0,compassionLoan:0,internalBusiness:0},issues:[],schedules:[]};
- const [loans]=await connection.query(`SELECT fp.product_code,SUM(GREATEST(fi.total_due-fi.amount_paid,0)) AS outstanding,SUM(CASE WHEN fi.due_date<=? THEN GREATEST(fi.total_due-fi.amount_paid,0) ELSE 0 END) AS minimum_due FROM financing_installments fi JOIN financing_accounts fa USING(financing_id) JOIN financing_products fp USING(product_id) WHERE fa.member_id=? AND fa.status IN ('active','restructured','defaulted') AND fp.product_code IN ('QH-001','CL-001') GROUP BY fp.product_code`,[period.end_date,memberId]);
- for(const row of loans){const key=row.product_code==='CL-001'?'compassionLoan':'normalLoan';result.minimums[key]+=Number(row.minimum_due||0);result.outstanding[key]+=Number(row.outstanding||0);}
+ const result={periodId:period.period_id,minimums:{normalLoan:0,compassionLoan:0,internalBusiness:0,externalBusiness:0},outstanding:{normalLoan:0,compassionLoan:0,internalBusiness:0,externalBusiness:0},issues:[],schedules:[],compassionOverdue:false};
+ const [loans]=await connection.query(`SELECT fp.product_code,SUM(GREATEST(fi.total_due-fi.amount_paid,0)) AS outstanding,SUM(CASE WHEN fi.due_date<=? THEN GREATEST(fi.total_due-fi.amount_paid,0) ELSE 0 END) AS minimum_due,SUM(CASE WHEN fa.status='defaulted' OR fi.due_date<? THEN GREATEST(fi.total_due-fi.amount_paid,0) ELSE 0 END) AS overdue_due FROM financing_installments fi JOIN financing_accounts fa USING(financing_id) JOIN financing_products fp USING(product_id) WHERE fa.member_id=? AND fa.status IN ('active','restructured','defaulted') AND fp.product_code IN ('QH-001','CL-001') GROUP BY fp.product_code`,[period.end_date,period.start_date,memberId]);
+ for(const row of loans){if(row.product_code==='CL-001' && Number(row.overdue_due||0)>0)result.compassionOverdue=true;const key=row.product_code==='CL-001'?'compassionLoan':'normalLoan';result.minimums[key]+=Number(row.minimum_due||0);result.outstanding[key]+=Number(row.outstanding||0);}
  const [[business]]=await connection.query(`SELECT COALESCE(SUM(GREATEST(bi.amount_due-bi.amount_paid,0)),0) AS outstanding,COALESCE(SUM(CASE WHEN bi.due_date<=? THEN GREATEST(bi.amount_due-bi.amount_paid,0) ELSE 0 END),0) AS minimum_due FROM business_installments bi JOIN business_transactions bt USING(business_id) WHERE bt.member_id=? AND bt.business_type='internal' AND bt.status IN ('active','defaulted')`,[period.end_date,memberId]);
  result.minimums.internalBusiness+=Number(business?.minimum_due||0);result.outstanding.internalBusiness+=Number(business?.outstanding||0);
  const [openings]=await connection.query("SELECT *,DATE_FORMAT(effective_date,'%Y-%m-%d') AS opening_date FROM member_opening_balances WHERE member_id=? AND status IN ('draft','posted')",[memberId]);
@@ -57,6 +58,7 @@ async function getMonthlyDebt(connection,memberId,paymentDate){
    result.schedules.push(plan);
    const elapsed=periodIndex(period.period_year,period.period_month)-periodIndex(plan.period_year,plan.period_month)+1;
    const since=positive((paid[type]||0n)-kobo(plan.repaid_at_start));
+   if(key==='compassionLoan' && scheduledDue(kobo(plan.principal_at_start),Number(plan.remaining_months),elapsed-1,since)>0n)result.compassionOverdue=true;
    result.minimums[key]+=money(minimum(outstanding,scheduledDue(kobo(plan.principal_at_start),Number(plan.remaining_months),elapsed,since)));
   }
  }
@@ -64,3 +66,13 @@ async function getMonthlyDebt(connection,memberId,paymentDate){
  return result;
 }
 module.exports={CHANNELS,scheduledDue,split,allocationIssues,planMonthlyDebt,getMonthlyDebt};
+
+// Compassion repayments in automatic plans stop at the unpaid scheduled amount
+// for the period. Cumulative overdue installments are already included in it.
+function automaticCompassionIssues(requirements,allocations){
+ const due=kobo(requirements.minimums.compassionLoan||0);
+ const allowed=requirements.compassionOverdue?due:minimum(due,2000000n);
+ return kobo(allocations.compassionLoan||0)>allowed
+  ?[`Automatic compassion repayment cannot exceed the unpaid scheduled amount of NGN ${naira(allowed)} for this period, including any overdue amounts. Recalculate and prepare the allocation again.`]:[];
+}
+module.exports.automaticCompassionIssues=automaticCompassionIssues;

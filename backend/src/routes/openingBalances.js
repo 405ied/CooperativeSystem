@@ -186,13 +186,16 @@ router.put('/members/:memberId/repayment-schedules/:type',authenticateToken,cont
   if(!period)throw new FinancialValidationError('The first repayment period must be open.','PERIOD_CLOSED');
   const [[paid]]=await c.query("SELECT COALESCE(SUM(amount),0) AS total FROM member_opening_liability_repayments WHERE opening_balance_id=? AND liability_type=? AND reversed_at IS NULL",[opening.opening_balance_id,type]);
   const principal=kobo(opening[channel[3]])-kobo(paid.total);if(principal<=0n)throw new FinancialValidationError('There is no outstanding balance for this debt.','NO_OUTSTANDING_DEBT');
+  if(type==='compassion_loan' && (principal+BigInt(months)-1n)/BigInt(months)>2000000n)throw new FinancialValidationError('Compassion-loan monthly repayments cannot exceed NGN 20,000 under a new remaining-term schedule. Verify the number of payments.','COMPASSION_SCHEDULE_REVIEW');
   const [[before]]=await c.query('SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? AND liability_type=? FOR UPDATE',[opening.opening_balance_id,type]);
   if(Number(req.body.version||0)!==Number(before?.version||0))throw new FinancialValidationError('The schedule changed. Reload before saving.','SCHEDULE_CHANGED');
   await c.query(`INSERT INTO opening_debt_schedules(opening_balance_id,member_id,liability_type,principal_at_start,repaid_at_start,remaining_months,first_period_id,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE principal_at_start=VALUES(principal_at_start),repaid_at_start=VALUES(repaid_at_start),remaining_months=VALUES(remaining_months),first_period_id=VALUES(first_period_id),updated_by=VALUES(updated_by),version=version+1`,[opening.opening_balance_id,id,type,naira(principal),paid.total,months,periodId,req.user.userId,req.user.userId]);
   const [[after]]=await c.query('SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? AND liability_type=?',[opening.opening_balance_id,type]);
   await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,before_data,after_data) VALUES(?,'set_opening_debt_schedule','member',?,?,?)",[req.user.userId,id,JSON.stringify(before||null),JSON.stringify({schedule:after,reason})]);
   await c.commit();return res.json({success:true,message:'Repayment term saved. Outstanding debt is unchanged. Recheck unposted allocations against the new term.',schedule:after,monthlyMinimum:Number(naira((principal+BigInt(months)-1n)/BigInt(months)))});
- }catch(e){await c.rollback();return res.status(e.code==='ER_NO_SUCH_TABLE'?503:e.status||500).json({success:false,message:e.code==='ER_NO_SUCH_TABLE'?'Install repayment-schedule migration 037 first.':e.status?e.message:'Unable to save repayment terms.'});}
+ }catch(e){await c.rollback();
+  if(req.params.type==='external_business' && ['ER_WARN_DATA_TRUNCATED','WARN_DATA_TRUNCATED'].includes(e.code))return res.status(503).json({success:false,message:'Install migration 038 before setting external-debt terms.'});
+  return res.status(e.code==='ER_NO_SUCH_TABLE'?503:e.status||500).json({success:false,message:e.code==='ER_NO_SUCH_TABLE'?'Install repayment-schedule migration 037 first.':e.status?e.message:'Unable to save repayment terms.'});}
  finally{c.release();}
 });
 
