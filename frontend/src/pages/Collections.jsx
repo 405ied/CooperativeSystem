@@ -74,7 +74,7 @@ function Collections() {
 
             loanPayment: "",
             compassionLoanPayment: "",
-            businessPayment: "",
+            businessPayment: "",externalBusinessPayment:"",
             targetSavings: "",
             ordinarySavings: "",
         });
@@ -449,6 +449,7 @@ function Collections() {
 
                     instructions: {
                         compassionLoanPayment: Number(form.compassionLoanPayment || 0),
+                        externalBusinessPayment:Number(form.externalBusinessPayment||0),
                         loanAllocationMode: "separate",
 
                         loanPayment:
@@ -1088,7 +1089,8 @@ function Collections() {
                 {!pendingDeposits.length && <p className="member-empty-state">There are no deposits awaiting member allocation.</p>}
                 <div className="pending-deposit-list">{pendingDeposits.map((deposit) => {
                     const allocationPreview = allocationPreviews[deposit.pendingDepositId];
-                    const allocationNames = { loanPayment: allocationPreview?.loanAllocationMode === "combined" ? "Combined loan repayment (previous instruction)" : "Normal loan repayment", compassionLoanPayment: "Compassion loan repayment", businessPayment: "Internal business repayment", normalLoan: "Normal loan repayment", compassionLoan: "Compassion loan repayment", internalBusiness: "Internal business repayment", developmentLevyArrears: "Development levy arrears", developmentLevy: "Current development levy", feasibilityLevy: "Feasibility levy", targetSavings: "Iléya or Ramadan savings", ordinarySavings: "Ordinary savings" };
+                    const allocationOrder={businessPayment:0,externalBusinessPayment:1,compassionLoanPayment:2,loanPayment:3,targetSavings:4,ordinarySavings:5};
+                    const allocationNames = { loanPayment: allocationPreview?.loanAllocationMode === "combined" ? "Combined loan repayment (previous instruction)" : "Normal loan repayment", compassionLoanPayment: "Compassion loan repayment", externalBusinessPayment:"External loan/business repayment",externalBusiness:"External loan/business repayment",businessPayment: "Internal business repayment", normalLoan: "Normal loan repayment", compassionLoan: "Compassion loan repayment", internalBusiness: "Internal business repayment", developmentLevyArrears: "Development levy arrears", developmentLevy: "Current development levy", feasibilityLevy: "Feasibility levy", targetSavings: "Iléya or Ramadan savings", ordinarySavings: "Ordinary savings" };
                     return <article key={deposit.pendingDepositId}>
                         <div className="pending-deposit-row">
                             <div><strong>{deposit.memberName}</strong><span>{deposit.membershipNo} · {String(deposit.paymentDate).slice(0, 10)}</span></div>
@@ -1104,8 +1106,8 @@ function Collections() {
                             <strong>{allocationPreview.valid ? "Preview: allocation can be posted" : "Preview: staff review needed"}</strong>
                             <span>Compulsory deductions: {money(allocationPreview.compulsoryAmount)} · Available for member allocation: {money(allocationPreview.distributableAmount)}</span>
                             <div className="allocation-preview-columns">
-                                <div><b>{deposit.automaticPrepared?"Automatic allocation plan":"Member requested"}</b>{Object.entries(allocationPreview.requested || {}).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
-                                <div><b>Calculated posting</b>{Object.entries(allocationPreview.applied || {}).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
+                                <div><b>{deposit.automaticPrepared?"Automatic allocation plan":"Member requested"}</b>{Object.entries(allocationPreview.requested || {}).sort(([a],[b])=>(allocationOrder[a]??9)-(allocationOrder[b]??9)).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
+                                <div><b>Calculated posting</b>{Object.entries(allocationPreview.applied || {}).sort(([a],[b])=>(allocationOrder[a]??9)-(allocationOrder[b]??9)).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
                             </div>
                             {allocationPreview.issues?.map((issue) => <small key={issue}>{issue}</small>)}
                         </div>}
