@@ -8,7 +8,7 @@ test('minimums allow savings only after every required channel is covered',()=>a
 test('insufficient deposit goes proportionally to monthly dues and no savings',()=>{assert.deepEqual(split(20000n,[20000n,10000n,10000n]),[10000n,5000n,5000n]);assert.deepEqual(allocationIssues(req(),{normalLoan:100,compassionLoan:50,internalBusiness:50},200),[]);assert.ok(allocationIssues(req(),{normalLoan:100,compassionLoan:50,internalBusiness:40,ordinarySavings:10},200).length);});
 test('already protected repayments count once',()=>{assert.deepEqual(allocationIssues(req(),{normalLoan:200,compassionLoan:100,internalBusiness:100},300,{normalLoan:100}),[]);});
 test('missing schedules block authorization with staff guidance',()=>{const r=req();r.issues=['Staff must set the remaining term.'];assert.deepEqual(allocationIssues(r,{},1000),r.issues);assert.throws(()=>planMonthlyDebt(r,10000n));});
-test('fallback caps compassion at its period amount and clears other debts before savings',()=>{const p=planMonthlyDebt(req(),150000n);assert.equal(p.loanPayment,70000n);assert.equal(p.compassionLoanPayment,10000n);assert.equal(p.businessPayment,30000n);assert.equal(p.ordinarySavings,50000n);const q=planMonthlyDebt(req(),20000n);assert.equal(q.normalLoanPayment,10000n);assert.equal(q.compassionLoanPayment,5000n);assert.equal(q.businessPayment,5000n);assert.equal(q.ordinarySavings,0n);});
+test('fallback respects compassion and business period caps before using savings',()=>{const p=planMonthlyDebt(req(),150000n);assert.equal(p.loanPayment,70000n);assert.equal(p.compassionLoanPayment,10000n);assert.equal(p.businessPayment,10000n);assert.equal(p.ordinarySavings,70000n);const q=planMonthlyDebt(req(),20000n);assert.equal(q.normalLoanPayment,10000n);assert.equal(q.compassionLoanPayment,5000n);assert.equal(q.businessPayment,5000n);assert.equal(q.ordinarySavings,0n);});
 test('rounding distributes every kobo exactly once',()=>{for(let n=1n;n<100n;n++){const p=split(n,[3n,7n,11n]);assert.equal(p.reduce((s,x)=>s+x,0n),n);}});
 test('member warnings agree with debt-only partial payment rules',async()=>{const {memberDebtIssues}=await import('../../frontend/src/utils/debtMinimums.mjs');const d={monthlyDebt:req(),distributableAmount:200,compulsoryAllocations:{}};assert.deepEqual(memberDebtIssues(d,{loanPayment:100,compassionLoanPayment:50,businessPayment:50}),[]);assert.ok(memberDebtIssues(d,{loanPayment:0,compassionLoanPayment:0,businessPayment:0,ordinarySavings:200}).length);});
 test('imported repayments reduce this periods minimum; reversals increase it',async()=>{
@@ -67,4 +67,25 @@ test('imported compassion defaults are detected from prior-period unpaid install
   throw Error('Unexpected query');
  }};const r=await getMonthlyDebt(c,1,'2026-11-29');assert.equal(r.minimums.compassionLoan,expectedDue);assert.equal(r.compassionOverdue,overdue);const p=planMonthlyDebt(r,5000000n);assert.equal(p.compassionLoanPayment,BigInt(expectedDue*100));
  }
+});
+
+test('Waheed example sends 55000 to business and all eligible extra to normal loan',()=>{
+ const r={minimums:{normalLoan:72050,internalBusiness:55000},outstanding:{normalLoan:1224850,internalBusiness:110000},issues:[]};
+ const p=planMonthlyDebt(r,14465000n);assert.equal(p.businessPayment,5500000n);assert.equal(p.normalLoanPayment,8965000n);assert.equal(p.ordinarySavings,0n);
+});
+test('multiple deposits cannot repeat the same paid business period installment',()=>{
+ const r={minimums:{normalLoan:0,internalBusiness:0},outstanding:{normalLoan:100000,internalBusiness:55000},issues:[]};
+ const p=planMonthlyDebt(r,1000000n);assert.equal(p.businessPayment,0n);assert.equal(p.normalLoanPayment,1000000n);
+});
+test('business arrears remain recoverable but future installments are excluded',()=>{
+ const r={minimums:{internalBusiness:100000},outstanding:{internalBusiness:150000},issues:[]};
+ const p=planMonthlyDebt(r,12000000n);assert.equal(p.businessPayment,10000000n);assert.equal(p.ordinarySavings,2000000n);
+});
+test('a stale business preview above the due installment is invalid',()=>{
+ const {automaticInstallmentIssues}=require('../src/services/monthlyDebt');const r={minimums:{internalBusiness:55000}};
+ assert.equal(automaticInstallmentIssues(r,{internalBusiness:55801.46}).length,1);assert.deepEqual(automaticInstallmentIssues(r,{internalBusiness:55000}),[]);
+});
+test('both capped debt types stop at installments while normal loan takes eligible extra',()=>{
+ const r={minimums:{normalLoan:10000,compassionLoan:20000,internalBusiness:55000},outstanding:{normalLoan:200000,compassionLoan:60000,internalBusiness:110000},issues:[]};
+ const p=planMonthlyDebt(r,10000000n);assert.equal(p.compassionLoanPayment,2000000n);assert.equal(p.businessPayment,5500000n);assert.equal(p.normalLoanPayment,2500000n);
 });

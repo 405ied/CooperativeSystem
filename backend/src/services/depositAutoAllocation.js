@@ -3,7 +3,7 @@ const {planMonthlyDebt}=require("./monthlyDebt");
 const {pendingDepositInstructions} = require('./loanAllocations');
 const {kobo, naira, lockMembers} = require('./shareCapital');
 const {lockDepositPeriod,periodDeadlineSql} = require('./pendingDepositControls');
-const POLICY = Object.freeze({version:5,compassionExtra:'none_beyond_unpaid_period_minimum',review:'staff_final_post_required', deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'unpaid_monthly_minimums_first',partialSplit:'proportional_monthly_minimums',split:'remaining_outstanding_after_minimums', surplus:'ordinary_savings_after_debts_cleared'});
+const POLICY = Object.freeze({version:6,businessExtra:'none_beyond_unpaid_period_minimum',compassionExtra:'none_beyond_unpaid_period_minimum',review:'staff_final_post_required', deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'unpaid_monthly_minimums_first',partialSplit:'proportional_monthly_minimums',split:'remaining_outstanding_after_minimums', surplus:'ordinary_savings_after_debts_cleared'});
 function allocateDebtFirst(available, loan, business) {
     const total = loan + business;
     const applied = available < total ? available : total;

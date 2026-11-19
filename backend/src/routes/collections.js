@@ -1,6 +1,6 @@
 const {FinancialValidationError,kobo,naira}=require("../services/shareCapital");
 const {isAutomaticPrepared}=require("../services/automaticReview");
-const {getMonthlyDebt,automaticCompassionIssues,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
+const {getMonthlyDebt,automaticInstallmentIssues,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
 const {onboardingFulfilled}=require("../services/onboardingEligibility");
 const {loanMode,loanBudgets,loanAllocationIssues,pendingDepositInstructions,pendingLoanResetSql} = require("../services/loanAllocations");
 const {lockDepositPeriod,periodDeadlineSql} = require("../services/pendingDepositControls");
@@ -3282,7 +3282,7 @@ if (
                 );
             }
 
-            const monthlyIssues=[...monthlyAllocationIssues(monthlyRequirements,allocations,monthlyAvailable),...(execution.automaticAllocation?automaticCompassionIssues(monthlyRequirements,allocations):[])];
+            const monthlyIssues=[...monthlyAllocationIssues(monthlyRequirements,allocations,monthlyAvailable),...(execution.automaticAllocation?automaticInstallmentIssues(monthlyRequirements,allocations):[])];
             if(!req.body.previewOnly && monthlyIssues.length){
                 await connection.rollback();return res.status(422).json({success:false,code:'MONTHLY_DEBT_MINIMUM',message:monthlyIssues.join(' '),requirements:monthlyRequirements});
             }

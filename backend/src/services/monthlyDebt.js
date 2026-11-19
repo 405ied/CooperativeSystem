@@ -1,5 +1,6 @@
 const {kobo,naira,FinancialValidationError}=require('./shareCapital');
 const CHANNELS=[['normal_loan','normalLoan','loanPayment','normal_loan_outstanding','Normal loan'],['compassion_loan','compassionLoan','compassionLoanPayment','compassion_loan_outstanding','Compassion loan'],['internal_business','internalBusiness','businessPayment','internal_business_outstanding','Internal business'],['external_business','externalBusiness','externalBusinessPayment','external_business_outstanding','External loan/business']];
+const AUTOMATIC_INSTALLMENT_CAPS=new Set(['compassionLoan','internalBusiness']);
 const positive=x=>x>0n?x:0n,minimum=(a,b)=>a<b?a:b;
 const money=x=>Number(naira(x));
 function periodIndex(year,month){return Number(year)*12+Number(month)-1;}
@@ -30,7 +31,7 @@ function planMonthlyDebt(requirements,available){
  const due=CHANNELS.map(([,key])=>kobo(requirements.minimums[key]));const balances=CHANNELS.map(([,key])=>kobo(requirements.outstanding[key]));
  const total=due.reduce((s,x)=>s+x,0n);let parts=total>available?split(available,due):due;
  let left=available-parts.reduce((s,x)=>s+x,0n);
- if(left){const extra=balances.map((x,i)=>CHANNELS[i][1]==='compassionLoan'?0n:positive(x-parts[i])),sum=extra.reduce((s,x)=>s+x,0n);const added=split(minimum(left,sum),extra);parts=parts.map((x,i)=>x+added[i]);left-=added.reduce((s,x)=>s+x,0n);}
+ if(left){const extra=balances.map((x,i)=>AUTOMATIC_INSTALLMENT_CAPS.has(CHANNELS[i][1])?0n:positive(x-parts[i])),sum=extra.reduce((s,x)=>s+x,0n);const added=split(minimum(left,sum),extra);parts=parts.map((x,i)=>x+added[i]);left-=added.reduce((s,x)=>s+x,0n);}
  return {loanPayment:parts[0]+parts[1],normalLoanPayment:parts[0],compassionLoanPayment:parts[1],businessPayment:parts[2],externalBusinessPayment:parts[3],targetSavings:0n,ordinarySavings:left};
 }
 async function getMonthlyDebt(connection,memberId,paymentDate){
@@ -76,3 +77,11 @@ function automaticCompassionIssues(requirements,allocations){
   ?[`Automatic compassion repayment cannot exceed the unpaid scheduled amount of NGN ${naira(allowed)} for this period, including any overdue amounts. Recalculate and prepare the allocation again.`]:[];
 }
 module.exports.automaticCompassionIssues=automaticCompassionIssues;
+
+function automaticInstallmentIssues(requirements,allocations){
+ const issues=automaticCompassionIssues(requirements,allocations);
+ const allowed=kobo(requirements.minimums.internalBusiness||0);
+ if(kobo(allocations.internalBusiness||0)>allowed)issues.push(`Automatic internal-business repayment cannot exceed the unpaid scheduled amount of NGN ${naira(allowed)} for this period, including arrears. Recalculate and prepare the allocation again.`);
+ return issues;
+}
+module.exports.automaticInstallmentIssues=automaticInstallmentIssues;
