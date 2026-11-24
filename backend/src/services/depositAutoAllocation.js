@@ -1,9 +1,9 @@
 const {allocationDigest,isAutomaticPrepared}=require("./automaticReview");
-const {planMonthlyDebt}=require("./monthlyDebt");
+const {planAutomaticAllocation,loadAutomaticContext}=require("./automaticPriority");
 const {pendingDepositInstructions} = require('./loanAllocations');
 const {kobo, naira, lockMembers} = require('./shareCapital');
 const {lockDepositPeriod,periodDeadlineSql} = require('./pendingDepositControls');
-const POLICY = Object.freeze({version:8,rounding:'whole_naira_debt_repayments_residue_to_normal_or_savings',priority:['internal_business_and_external_business','compassion_loan','normal_loan'],businessExtra:'none_beyond_unpaid_period_minimum',compassionExtra:'none_beyond_unpaid_period_minimum',review:'staff_final_post_required', deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'unpaid_monthly_minimums_first',partialSplit:'business_first_then_compassion_then_normal',split:'external_business_extra_before_normal_extra_after_minimums', surplus:'ordinary_savings_after_permitted_repayments'});
+const POLICY = Object.freeze({version:9,standingInstructions:'monthly_minimums_then_unfulfilled_active_instruction',rounding:'whole_naira_debt_repayments_residue_to_normal_or_savings',priority:['business_foodstuff_3m_ram_4m_commodity_10m','compassion_loan','normal_loan','instructed_target_savings','ordinary_savings'],businessExtra:'clear_outstanding_before_loans_without_standing_instruction',compassionExtra:'fallback_period_limit_authorized_standing_prepayment_allowed',review:'staff_final_post_required', deadlineBasis:'cooperative_period_end',timezone:'Africa/Lagos',automaticDay:19,hoursBeforeClose:24, minimums:'standing_monthly_minimums_first_fallback_business_clearance_first',partialSplit:'business_first_then_compassion_then_normal',split:'foodstuff_then_ram_then_commodity_with_overdue_external_recovery_priority', surplus:'ordinary_savings_after_permitted_repayments'});
 function allocateDebtFirst(available, loan, business) {
     const total = loan + business;
     const applied = available < total ? available : total;
@@ -70,14 +70,15 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
         const automaticPrepared = !automatic && await isAutomaticPrepared(connection,deposit);
         if(!automatic && !deposit.member_authorized_at && kobo(deposit.distributable_amount||0)>0n && !automaticPrepared){const e=new Error('This automatic allocation changed or has no valid preparation record. Prepare it again before final posting.');e.code='AUTO_REVIEW_REQUIRED';e.status=409;throw e;}
         const compulsory=typeof deposit.compulsory_allocations==='string'?JSON.parse(deposit.compulsory_allocations):(deposit.compulsory_allocations||{});
-        let plan;
+        let plan,planContext;
         const compulsoryOnly = !automatic && !deposit.member_authorized_at && kobo(deposit.distributable_amount || 0) === 0n;
         const execution={connection,compulsoryOnly,automaticAllocation:automatic||automaticPrepared};
-        if(automatic||automaticPrepared)execution.planInstructions=async({availableKobo,monthlyRequirements})=>{
+        if(automatic||automaticPrepared)execution.planInstructions=async({availableKobo,monthlyRequirements,automaticContext})=>{
             if(monthlyRequirements){
-                plan=planMonthlyDebt(monthlyRequirements,availableKobo);
-                if(automaticPrepared && (plan.normalLoanPayment!==kobo(deposit.loan_payment)||plan.compassionLoanPayment!==kobo(deposit.compassion_loan_payment||0)||plan.businessPayment!==kobo(deposit.business_payment)||plan.externalBusinessPayment!==kobo(deposit.external_business_payment||0)||plan.ordinarySavings!==kobo(deposit.ordinary_savings))){const e=new Error('The automatic allocation changed with current balances. Recalculate, then prepare and review it again.');e.code='AUTO_ALLOCATION_CHANGED';e.status=409;throw e;}
-                return {loanPayment:Number(naira(plan.normalLoanPayment)),compassionLoanPayment:Number(naira(plan.compassionLoanPayment)),loanAllocationMode:"separate",externalBusinessPayment:Number(naira(plan.externalBusinessPayment||0n)),businessPayment:Number(naira(plan.businessPayment)),ordinarySavings:Number(naira(plan.ordinarySavings)),targetSavings:0};
+                planContext=automaticContext||await loadAutomaticContext(connection,deposit.member_id,deposit.normalized_payment_date);
+                plan=planAutomaticAllocation(monthlyRequirements,availableKobo,planContext);
+                if(automaticPrepared && (plan.normalLoanPayment!==kobo(deposit.loan_payment)||plan.compassionLoanPayment!==kobo(deposit.compassion_loan_payment||0)||plan.businessPayment!==kobo(deposit.business_payment)||plan.externalBusinessPayment!==kobo(deposit.external_business_payment||0)||plan.targetSavings!==kobo(deposit.target_savings)||plan.ordinarySavings!==kobo(deposit.ordinary_savings))){const e=new Error('The automatic allocation changed with current balances. Recalculate, then prepare and review it again.');e.code='AUTO_ALLOCATION_CHANGED';e.status=409;throw e;}
+                return {loanPayment:Number(naira(plan.normalLoanPayment)),compassionLoanPayment:Number(naira(plan.compassionLoanPayment)),loanAllocationMode:"separate",externalBusinessPayment:Number(naira(plan.externalBusinessPayment||0n)),businessPayment:Number(naira(plan.businessPayment)),ordinarySavings:Number(naira(plan.ordinarySavings)),targetSavings:Number(naira(plan.targetSavings))};
             }
             const balances=await debtBalances(connection,deposit.member_id,deposit.normalized_payment_date);
             plan=allocateDebtFirst(availableKobo,balances.loan,balances.business);
@@ -95,7 +96,7 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
             if(!plan)throw new Error('Automatic plan was not generated.');
             const applied=receipt.allocations;
             if(kobo(applied.normalLoan)+kobo(applied.compassionLoan)!==plan.loanPayment || kobo(applied.internalBusiness)!==plan.businessPayment || kobo(applied.externalBusiness||0)!==(plan.externalBusinessPayment||0n) ||
-                kobo(applied.ordinarySavings)!==plan.ordinarySavings || kobo(applied.targetSavings)!==0n) {
+                kobo(applied.ordinarySavings)!==plan.ordinarySavings || kobo(applied.targetSavings)!==plan.targetSavings) {
                 const error=new Error('Debt balances changed or the posting differs from the approved fallback policy.');error.code='AUTO_ALLOCATION_MISMATCH';throw error;
             }
         }
@@ -113,7 +114,7 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
             WHERE pending_deposit_id=?`,[receipt.receiptId,id]);
         if(automaticPrepared)await connection.query("UPDATE receipts SET purpose='Staff-approved automatic allocation' WHERE receipt_id=?",[receipt.receiptId]);
         if(automatic)await connection.query("UPDATE receipts SET purpose='Automatic fallback allocation: loan and internal business first' WHERE receipt_id=?",[receipt.receiptId]);
-        const after={policy:(automatic||automaticPrepared)?POLICY:null,source:automatic?'system_fallback':automaticPrepared?'staff_approved_automatic':compulsoryOnly?'compulsory_only':'member_authorized',receiptId:receipt.receiptId,journalId:receipt.journalId,
+        const after={instructionContext:planContext?{standing:planContext.standing,alreadyPaid:planContext.paid}:null,policy:(automatic||automaticPrepared)?POLICY:null,source:automatic?'system_fallback':automaticPrepared?'staff_approved_automatic':compulsoryOnly?'compulsory_only':'member_authorized',receiptId:receipt.receiptId,journalId:receipt.journalId,
             allocation:receipt.allocations,plan:plan?Object.fromEntries(Object.entries(plan).map(([key,value])=>[key,naira(value)])):null};
         await connection.query(`INSERT INTO audit_logs (user_id,action,entity_type,entity_id,before_data,after_data)
             VALUES (?,?, 'pending_member_deposit',?,?,?)`,[actorId,automatic?'auto_allocate_deposit':'finalize_member_deposit',id,JSON.stringify(deposit),JSON.stringify(after)]);
@@ -135,24 +136,25 @@ async function prepareAutomaticAllocation({pool,id,postPayment,actorId=1,dryRun=
   const [[d]]=await c.query("SELECT pd.*,DATE_FORMAT(payment_date,'%Y-%m-%d') AS normalized_payment_date,NOW()>=DATE_SUB(?,INTERVAL 24 HOUR) AS fallback_due FROM pending_member_deposits pd WHERE pending_deposit_id=? FOR UPDATE",[period.allocation_deadline,id]);
   if(d.status!=='awaiting_member'||d.member_authorized_at||!Number(d.fallback_due)){await c.rollback();return {skipped:true,reason:'not_eligible'};}
   if(d.receipt_id){const [[receipt]]=await c.query('SELECT status FROM receipts WHERE receipt_id=? FOR UPDATE',[d.receipt_id]);if(receipt?.status!=='reversed'){const e=new Error('A linked posted receipt must be reviewed first.');e.code='EXISTING_RECEIPT';e.status=409;throw e;}}
-  let plan,code=200,body;
+  let plan,planContext,code=200,body;
   // All temporary receipt, levy and ledger writes are undone before saving the plan.
   // The member/deposit locks were taken before the savepoint and remain held.
   await c.query('SAVEPOINT auto_plan_preview');
-  await postPayment({user:{userId:actorId},body:{memberId:d.member_id,paymentMethodId:d.payment_method_id,bankAccountId:d.bank_account_id,paymentDate:d.normalized_payment_date,totalAmount:Number(d.amount),externalReference:d.external_reference,instructions:{},scheduledAllocationOverride:true,disableStandingInstruction:true,requireRequestedAllocations:true,previewOnly:true}}, {status(n){code=n;return this},json(x){body=x;return this}}, {connection:c,previewSavepoint:true,automaticAllocation:true,planInstructions:async({availableKobo,monthlyRequirements})=>{
-   plan=planMonthlyDebt(monthlyRequirements,availableKobo);
-   return {loanPayment:Number(naira(plan.normalLoanPayment)),compassionLoanPayment:Number(naira(plan.compassionLoanPayment)),loanAllocationMode:'separate',externalBusinessPayment:Number(naira(plan.externalBusinessPayment||0n)),businessPayment:Number(naira(plan.businessPayment)),ordinarySavings:Number(naira(plan.ordinarySavings)),targetSavings:0};
+  await postPayment({user:{userId:actorId},body:{memberId:d.member_id,paymentMethodId:d.payment_method_id,bankAccountId:d.bank_account_id,paymentDate:d.normalized_payment_date,totalAmount:Number(d.amount),externalReference:d.external_reference,instructions:{},scheduledAllocationOverride:true,disableStandingInstruction:true,requireRequestedAllocations:true,previewOnly:true}}, {status(n){code=n;return this},json(x){body=x;return this}}, {connection:c,previewSavepoint:true,automaticAllocation:true,planInstructions:async({availableKobo,monthlyRequirements,automaticContext})=>{
+   planContext=automaticContext||await loadAutomaticContext(c,d.member_id,d.normalized_payment_date);
+   plan=planAutomaticAllocation(monthlyRequirements,availableKobo,planContext);
+   return {loanPayment:Number(naira(plan.normalLoanPayment)),compassionLoanPayment:Number(naira(plan.compassionLoanPayment)),loanAllocationMode:'separate',externalBusinessPayment:Number(naira(plan.externalBusinessPayment||0n)),businessPayment:Number(naira(plan.businessPayment)),ordinarySavings:Number(naira(plan.ordinarySavings)),targetSavings:Number(naira(plan.targetSavings))};
   }});
   if(code>=400||!body?.success||!plan){const e=new Error(body?.message||'Automatic allocation could not be prepared.');e.code=body?.code||'AUTO_PREPARATION_FAILED';e.status=code>=400?code:422;throw e;}
   const preview=body.preview,a=preview.allocations;
   if(preview.monthlyDebtIssues?.length){const e=new Error(preview.monthlyDebtIssues.join(' '));e.code='MONTHLY_DEBT_MINIMUM';e.status=422;throw e;}
-  if(kobo(a.normalLoan)!==plan.normalLoanPayment||kobo(a.compassionLoan)!==plan.compassionLoanPayment||kobo(a.internalBusiness)!==plan.businessPayment||kobo(a.externalBusiness||0)!==plan.externalBusinessPayment||kobo(a.ordinarySavings)!==plan.ordinarySavings||kobo(a.targetSavings)!==0n)throw new Error('Automatic preview does not match its debt plan.');
-  const available=plan.normalLoanPayment+plan.compassionLoanPayment+plan.businessPayment+plan.externalBusinessPayment+plan.ordinarySavings;
+  if(kobo(a.normalLoan)!==plan.normalLoanPayment||kobo(a.compassionLoan)!==plan.compassionLoanPayment||kobo(a.internalBusiness)!==plan.businessPayment||kobo(a.externalBusiness||0)!==plan.externalBusinessPayment||kobo(a.ordinarySavings)!==plan.ordinarySavings||kobo(a.targetSavings)!==plan.targetSavings)throw new Error('Automatic preview does not match its debt plan.');
+  const available=plan.normalLoanPayment+plan.compassionLoanPayment+plan.businessPayment+plan.externalBusinessPayment+plan.targetSavings+plan.ordinarySavings;
   const protectedAmount=kobo(d.amount)-available;
   const compulsory={...a,normalLoan:0,compassionLoan:0,internalBusiness:0,externalBusiness:0,targetSavings:0,ordinarySavings:Number(naira(available))};
-  await c.query(`UPDATE pending_member_deposits SET protected_amount=?,distributable_amount=?,compulsory_allocations=?,loan_payment=?,compassion_loan_payment=?,loan_allocation_mode='separate',business_payment=?,external_business_payment=?,target_savings=0,ordinary_savings=?,status='ready_to_post',member_authorized_at=NULL WHERE pending_deposit_id=? AND status='awaiting_member'`,[naira(protectedAmount),naira(available),JSON.stringify(compulsory),naira(plan.normalLoanPayment),naira(plan.compassionLoanPayment),naira(plan.businessPayment),naira(plan.externalBusinessPayment),naira(plan.ordinarySavings),id]);
+  await c.query(`UPDATE pending_member_deposits SET protected_amount=?,distributable_amount=?,compulsory_allocations=?,loan_payment=?,compassion_loan_payment=?,loan_allocation_mode='separate',business_payment=?,external_business_payment=?,target_savings=?,ordinary_savings=?,status='ready_to_post',member_authorized_at=NULL WHERE pending_deposit_id=? AND status='awaiting_member'`,[naira(protectedAmount),naira(available),JSON.stringify(compulsory),naira(plan.normalLoanPayment),naira(plan.compassionLoanPayment),naira(plan.businessPayment),naira(plan.externalBusinessPayment),naira(plan.targetSavings),naira(plan.ordinarySavings),id]);
   const [[saved]]=await c.query('SELECT * FROM pending_member_deposits WHERE pending_deposit_id=?',[id]);
-  const after={source:'automatic_pending_staff_review',policy:POLICY,allocation:a,stateDigest:allocationDigest(saved)};
+  const after={instructionContext:{standing:planContext?.standing||null,alreadyPaid:planContext?.paid||{}},source:'automatic_pending_staff_review',policy:POLICY,allocation:a,stateDigest:allocationDigest(saved)};
   await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,before_data,after_data) VALUES(?,'prepare_auto_allocation','pending_member_deposit',?,?,?)",[actorId,id,JSON.stringify(d),JSON.stringify(after)]);
   if(dryRun)await c.rollback();else await c.commit();
   return {success:true,prepared:true,dryRun,id,allocation:a,message:'Automatic allocation prepared. Preview it and approve final posting.'};

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import api from "../api/api";
 import DashboardLayout from "../layouts/DashboardLayout";
+import MonthlyAccountBook from "../components/MonthlyAccountBook";
 
 function Reports() {
     const [members, setMembers] = useState([]);
@@ -234,6 +235,7 @@ function Reports() {
 
         {canPostMembers && memberOnboardingBatches.some((batch) => batch.status === "approved") && <div className="dashboard-panel report-result"><div className="panel-header"><div><span className="section-eyebrow">Approved onboarding</span><h3>Post member records</h3></div></div><p>Posting creates active member profiles and their standard accounts. It does not import savings, shares, balances, loans, or transaction history.</p>{memberOnboardingBatches.filter((batch) => batch.status === "approved").map((batch) => <div className="report-actions" key={batch.batch_id}><span>{batch.original_file_name} · {batch.member_record_count} members approved</span><button className="primary-button" disabled={working || Number(batch.invalid_count) > 0} onClick={() => postMemberOnboardingBatch(batch.batch_id)}>Post {batch.member_record_count} Members</button></div>)}</div>}
 
+        {(storedUser?.roles||[]).some(role=>["Super Administrator","Financial Secretary","Manager","Accountant"].includes(role))&&<MonthlyAccountBook periodId={periodId}/>}
         <div className="report-card-grid">
             <div className="dashboard-panel report-card"><span className="section-eyebrow">Member + period</span><h3>Member Period Report</h3><p>Collections, savings, shares, levies, loans, Internal Business, and outstanding obligations for one period.</p><button className="primary-button" disabled={working || !memberId || !periodId} onClick={() => loadJson(`${memberName(selectedMember)} — ${selectedPeriod?.periodName}`, `/reports/members/${memberId}/periods/${periodId}`)}>Generate report</button></div>
             <div className="dashboard-panel report-card"><span className="section-eyebrow">Statement</span><h3>Account Statement</h3><p>Detailed member account activity and ending balances for the selected cooperative period.</p><div className="report-actions"><button className="table-action-button" disabled={working || !memberId || !periodId} onClick={() => loadJson("Member account statement", `/reports/members/${memberId}/periods/${periodId}/account-statement`)}>View data</button><button className="primary-button" disabled={working || !memberId || !periodId} onClick={() => openPdf(`/reports/members/${memberId}/periods/${periodId}/account-statement/pdf`)}>Open PDF</button></div></div>

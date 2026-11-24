@@ -109,6 +109,7 @@ app.use("/api/eligibility",eligibilityRoutes);
 app.use("/api/levies",levyRoutes);
 app.use("/api/collections",collectionRoutes);
 app.use("/api/reports",reportRoutes);
+app.use("/api/monthly-account-books",require("./routes/monthlyAccountBook"));
 app.use("/api/periods",periodRoutes);
 app.use("/api/verify",verificationRoutes);
 app.use("/api/dashboard",dashboardRoutes);

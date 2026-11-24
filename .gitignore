@@ -14,3 +14,5 @@
 !backend/sql/036_independent_onboarding_fee_dates.sql
 
 !backend/sql/037_opening_debt_schedules.sql
+
+!backend/sql/038_external_opening_repayments.sql

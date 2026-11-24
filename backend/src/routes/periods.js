@@ -10,6 +10,7 @@ const {
 } = require("../middleware/auth");
 
 const router = express.Router();
+const {freezeBook}=require("../services/monthlyAccountBook");
 
 router.get(
     "/",
@@ -1069,6 +1070,8 @@ router.post(
                 ]
             );
 
+            // Final report and period close commit together; readiness never precedes reconciliation.
+            await freezeBook(connection,periodId,req.user.userId);
             await connection.commit();
 
 
@@ -1076,7 +1079,7 @@ router.post(
                 success: true,
 
                 message:
-                    "Cooperative period closed successfully.",
+                    "Cooperative period closed successfully. Its monthly account book is ready in Reports.",
 
                 cooperativePeriod: {
                     periodId:
@@ -1108,7 +1111,7 @@ router.post(
                 error
             );
 
-            return res.status(500).json({
+            return res.status(error.status || 500).json({
                 success: false,
 
                 message:

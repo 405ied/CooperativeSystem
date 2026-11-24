@@ -1,6 +1,6 @@
 const {FinancialValidationError,kobo,naira}=require("../services/shareCapital");
 const {isAutomaticPrepared}=require("../services/automaticReview");
-const {getMonthlyDebt,automaticInstallmentIssues,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
+const {getMonthlyDebt,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
 const {onboardingFulfilled}=require("../services/onboardingEligibility");
 const {loanMode,loanBudgets,loanAllocationIssues,pendingDepositInstructions,pendingLoanResetSql} = require("../services/loanAllocations");
 const {lockDepositPeriod,periodDeadlineSql} = require("../services/pendingDepositControls");
@@ -18,6 +18,7 @@ const {
 } = require("../middleware/auth");
 
 const router = express.Router();
+const {planAutomaticAllocation,loadAutomaticContext,automaticPlanIssues}=require("../services/automaticPriority");
 const { finalizePendingDeposit, prepareAutomaticAllocation, runAutomaticBatch } = require("../services/depositAutoAllocation");
 const { automaticAllocatorAuth } = require("../middleware/automaticAllocatorAuth");
 const scheduledPaymentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
@@ -1663,6 +1664,7 @@ if (
             }
 
             const monthlyRequirements=await getMonthlyDebt(connection,memberId,paymentDate);
+            const automaticContext=execution.automaticAllocation?await loadAutomaticContext(connection,memberId,paymentDate):null;
             const monthlyAvailable=toNaira(remainingKobo);
             let priorityBusinessInstallments = [];
             let businessPriorityReserveKobo = 0;
@@ -2440,7 +2442,7 @@ if (
             */
 
             if (execution.planInstructions) {
-                instructions = await execution.planInstructions({ connection, availableKobo: BigInt(remainingKobo),monthlyRequirements });
+                instructions = await execution.planInstructions({ connection, availableKobo: BigInt(remainingKobo),monthlyRequirements,automaticContext });
             }
 
             for (const loanBudget of loanBudgets(instructions)) {
@@ -2884,6 +2886,7 @@ if (
                           )
 
                         ORDER BY
+                            ${execution.automaticAllocation ? "CASE WHEN bt.profit_percent=5 AND bt.tenure_months=3 THEN 0 WHEN bt.profit_percent=5 AND bt.tenure_months=4 THEN 1 ELSE 2 END ASC," : ""}
                             bi.due_date ASC,
                             bi.installment_no ASC
 
@@ -3283,7 +3286,7 @@ if (
                 );
             }
 
-            const monthlyIssues=[...monthlyAllocationIssues(monthlyRequirements,allocations,monthlyAvailable),...(execution.automaticAllocation?automaticInstallmentIssues(monthlyRequirements,allocations):[])];
+            const monthlyIssues=execution.automaticAllocation?automaticPlanIssues(planAutomaticAllocation(monthlyRequirements,BigInt(toKobo(monthlyAvailable)),automaticContext),allocations):monthlyAllocationIssues(monthlyRequirements,allocations,monthlyAvailable);
             if(!req.body.previewOnly && monthlyIssues.length){
                 await connection.rollback();return res.status(422).json({success:false,code:'MONTHLY_DEBT_MINIMUM',message:monthlyIssues.join(' '),requirements:monthlyRequirements});
             }

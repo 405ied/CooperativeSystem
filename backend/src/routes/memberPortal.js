@@ -506,6 +506,7 @@ router.put("/pending-deposits/:pendingDepositId/allocation", authenticateMember,
 
 
 router.put("/contribution-instruction", authenticateMember, async (req, res) => {
+    const c=await pool.getConnection();
     try {
         const fields = ALLOCATION_FIELDS;
         const values = allocationValues(req.body);
@@ -518,7 +519,8 @@ router.put("/contribution-instruction", authenticateMember, async (req, res) => 
             return res.status(400).json({ success: false, message: "Enter at least one contribution allocation." });
         }
 
-        await pool.query(`
+        await c.beginTransaction();await lockMembers(c,[req.member.memberId]);
+        await c.query(`
             INSERT INTO member_contribution_instructions
                 (member_id, loan_payment, compassion_loan_payment, loan_allocation_mode, business_payment, external_business_payment, target_savings, ordinary_savings, status, authorized_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', NOW())
@@ -533,17 +535,19 @@ router.put("/contribution-instruction", authenticateMember, async (req, res) => 
                 status = 'active', authorized_at = NOW()
         `, [req.member.memberId, values.loanPayment, values.compassionLoanPayment, mode, values.businessPayment, values.externalBusinessPayment, values.targetSavings, values.ordinarySavings]);
 
+        await c.commit();
         return res.json({
             success: true,
             message: "Your monthly contribution instruction has been authorized.",
             instruction: { ...values, loanAllocationMode: mode, total, status: "active" }
         });
     } catch (error) {
+        await c.rollback();
         if (error.code === "ER_BAD_FIELD_ERROR") return res.status(503).json({success:false,message:"Apply migrations 035 and 038 before saving loan/business allocations.",migrationRequired:"038_external_opening_repayments.sql"});
         if (error.status) return res.status(error.status).json({success:false,message:error.message,code:error.code});
         console.error("Member contribution instruction save error:", error);
         return res.status(500).json({ success: false, message: "Unable to save your contribution instruction." });
-    }
+    } finally {c.release();}
 });
 
 router.get("/loans/options", authenticateMember, async (req, res) => {
