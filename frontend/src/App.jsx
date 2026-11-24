@@ -22,6 +22,7 @@ import ExternalBusiness from "./pages/ExternalBusiness";
 import ExternalBusinessDetails from "./pages/ExternalBusinessDetails";
 import Periods from "./pages/Periods";
 import Reports from "./pages/Reports";
+import MonthlyAccountBookPage from "./pages/MonthlyAccountBookPage";
 import MemberPortalLogin from "./pages/MemberPortalLogin";
 import MemberPortalDashboard from "./pages/MemberPortalDashboard";
 import MemberChangePassword from "./pages/MemberChangePassword";
@@ -206,6 +207,7 @@ function App() {
     path="/reports"
     element={<ProtectedRoute><Reports /></ProtectedRoute>}
 />
+<Route path="/monthly-account-book" element={<ProtectedRoute><MonthlyAccountBookPage /></ProtectedRoute>} />
 <Route path="/admin-security" element={<ProtectedRoute><AdminSecurity /></ProtectedRoute>} />
 <Route path="/member-requests" element={<ProtectedRoute><MemberRequests /></ProtectedRoute>} />
             </Routes>

@@ -1,4 +1,5 @@
 import { NavLink } from "react-router-dom";
+import {canViewMonthlyAccountBook} from "../utils/monthlyAccountBookAccess.mjs";
 
 function Sidebar({ mobileOpen = false, onNavigate = () => {} }) {
     let user = {};
@@ -111,6 +112,8 @@ function Sidebar({ mobileOpen = false, onNavigate = () => {} }) {
                     <span>▤</span>
                     Reports
                 </NavLink>
+
+                {canViewMonthlyAccountBook(user)&&<NavLink to="/monthly-account-book" className={linkClass} onClick={onNavigate}><span aria-hidden="true">▤</span>Monthly Account Book</NavLink>}
 
                 {isSuperAdmin && <NavLink to="/admin-security" className={linkClass} onClick={onNavigate}>
                     <span>⚙</span>
