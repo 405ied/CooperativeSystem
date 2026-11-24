@@ -1,6 +1,6 @@
 const express=require('express'),pool=require('../db'),XLSX=require('xlsx'),PDFDocument=require('pdfkit');
 const {authenticateToken,requireRole}=require('../middleware/auth');
-const {getBook,freezeBook,COLUMNS}=require('../services/monthlyAccountBook');
+const {getBook,freezeBook,COLUMNS,presentBook}=require('../services/monthlyAccountBook');
 const router=express.Router();
 router.use(authenticateToken,requireRole('Super Administrator','Financial Secretary','Manager','Accountant'));
 router.get('/ready',async(req,res)=>{try{
@@ -13,28 +13,30 @@ router.post('/:periodId/finalize',async(req,res)=>{
   await c.beginTransaction();const [[period]]=await c.query('SELECT status FROM cooperative_periods WHERE period_id=? FOR UPDATE',[id]);
   if(period?.status!=='closed'){const e=new Error('Close the period before issuing its final MAB.');e.status=409;throw e;}
   const existing=await getBook(c,id);const book=existing.status==='final'?existing:await freezeBook(c,id,req.user.userId);
-  await c.commit();return res.json({success:true,book});
+  await c.commit();return res.json({success:true,book:presentBook(book)});
  }catch(e){await c.rollback();res.status(e.status||500).json({success:false,message:e.status?e.message:'Unable to finalize the monthly account book.'});}finally{c.release();}
 });
 async function load(req,res,next){const c=await pool.getConnection();try{
  const id=Number(req.params.periodId);if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({success:false,message:'Choose a valid period.'});
- await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await c.beginTransaction();req.book=await getBook(c,id);await c.commit();next();
+ await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await c.beginTransaction();req.book=presentBook(await getBook(c,id));await c.commit();next();
 }catch(e){await c.rollback();res.status(e.status||500).json({success:false,message:e.status?e.message:'Unable to generate the monthly account book.'});}finally{c.release();}}
 router.get('/:periodId',load,(req,res)=>res.json({success:true,book:req.book}));
 function workbook(book){
- const wb=XLSX.utils.book_new(),headers=['S/N','Membership number','Member name',...COLUMNS.map(x=>x[1]),'Total'];
- const line=(r,index)=>[index,r.membershipNo||'',r.name||'',...COLUMNS.map(([key])=>Number(r[key])),Number(r.total)];
+ book=presentBook(book);const visibleColumns=book.columns;
+ const wb=XLSX.utils.book_new(),headers=['S/N','Membership number','Member name',...visibleColumns.map(x=>x[1]),'Total'];
+ const line=(r,index)=>[index,r.membershipNo||'',r.name||'',...visibleColumns.map(([key])=>Number(r[key])),Number(r.total)];
  const sheet=XLSX.utils.aoa_to_sheet([[`NIS Al-Ameen monthly account book - ${book.period.period_name}`],[`${book.period.start_date} to ${book.period.end_date} | ${book.status.toUpperCase()} | NGN`],headers,...book.rows.map((r,i)=>line(r,i+1)),line({...book.totals,name:'GRAND TOTAL'},'')]);
- sheet['!cols']=[{wch:6},{wch:18},{wch:28},...COLUMNS.map(()=>({wch:19})),{wch:20}];
+ sheet['!cols']=[{wch:6},{wch:18},{wch:28},...visibleColumns.map(()=>({wch:19})),{wch:20}];
  for(const [cell,value]of Object.entries(sheet))if(!cell.startsWith('!')&&value.t==='n'&&XLSX.utils.decode_cell(cell).c>=3)value.z='#,##0.00;[Red]-#,##0.00';
  XLSX.utils.book_append_sheet(wb,sheet,'MAB');
- XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Period summary','NGN'],...COLUMNS.map(([key,label])=>[label,Number(book.totals[key])]),['Combined normal and compassion loans',Number(book.totals.normal)+Number(book.totals.compassion)],['Net member collections',Number(book.totals.total)]]),'Summary');
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Period summary','NGN'],...visibleColumns.map(([key,label])=>[label,Number(book.totals[key])]),['Combined normal and compassion loans',Number(book.totals.normal)+Number(book.totals.compassion)],['Net member collections',Number(book.totals.total)]]),'Summary');
  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Control','Value'],...Object.entries(book.controls),['Generated at',book.generatedAt],['Status',book.status],...book.notes.map(x=>['Note',x]),...book.warnings.map(x=>['Review',x])]),'Controls');
  XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(book.sourceEvents||[]),'Receipt audit trail');
  return wb;
 }
 router.get('/:periodId/xlsx',load,(req,res)=>{res.setHeader('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');res.setHeader('Content-Disposition',`attachment; filename="MAB-period-${req.book.period.period_id}.xlsx"`);res.send(XLSX.write(workbook(req.book),{type:'buffer',bookType:'xlsx'}));});
 function renderPdf(book,doc){
+ book=presentBook(book);
  // The printed book omits the legacy CBN and social levy columns. Preserve any historical
  // amount in displayed Others so row and grand totals still reconcile.
  const printedColumns=COLUMNS.filter(([key])=>!['cbn','social'].includes(key));

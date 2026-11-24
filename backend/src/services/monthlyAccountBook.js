@@ -79,3 +79,12 @@ async function getBook(c,periodId){
  return generateBook(c,periodId);
 }
 module.exports={COLUMNS,decimal,buildBook,generateBook,freezeBook,getBook};
+
+// Apply current display columns to both new reports and saved historical snapshots.
+// Source records and the audited snapshot remain intact.
+function presentBook(book){
+ const signed=v=>{const text=String(v||'0');return text.startsWith('-')?-kobo(text.slice(1)):kobo(text);};
+ const project=row=>{const {cbn,social,...rest}=row;return {...rest,others:decimal(signed(row.others)+signed(cbn)+signed(social))};};
+ return {...book,columns:(book.columns||COLUMNS).filter(([key])=>!['cbn','social'].includes(key)),rows:book.rows.map(project),totals:project(book.totals),notes:(book.notes||[]).filter(note=>!note.startsWith('CBN, social levy'))};
+}
+module.exports.presentBook=presentBook;

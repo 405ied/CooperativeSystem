@@ -14,3 +14,9 @@ function mock(f){const writes=[];return {writes,query:async(sql,params)=>{if(sql
 test('final snapshot is audited only after period closes and all deposits are posted',async()=>{const f=fixture(),c=mock(f);await assert.rejects(freezeBook(c,1,6),/Close/);f.period.status='closed';f.pending.count=1;await assert.rejects(freezeBook(c,1,6),/unposted/);assert.equal(c.writes.length,0);f.pending.count=0;const b=await freezeBook(c,1,6);assert.equal(b.status,'final');assert.equal(c.writes[0].params[0],6);assert.equal(JSON.parse(c.writes[0].params[2]).totals.total,'100000.00');});
 test('unknown classifications are visible in drafts and block final readiness',async()=>{const f=fixture();f.period.status='closed';f.allocations=[{receipt_id:10,allocation_type:'unmapped',amount:'100000'}];assert.equal(buildBook(f).totals.others,'100000.00');const c=mock(f);await assert.rejects(freezeBook(c,1,1),/unmapped/);assert.equal(c.writes.length,0);});
 test('closed-period download returns the saved snapshot instead of mutable current balances',async()=>{const final={status:'final',totals:{total:'123.00'}};const c={query:async sql=>sql.startsWith('SELECT status')?[[{status:'closed'}]]:[[{after_data:JSON.stringify(final)}]]};assert.deepEqual(await getBook(c,1),final);});
+
+test('current MAB presentation removes CBN/social columns while preserving signed historical totals',()=>{
+ const {presentBook}=require('../src/services/monthlyAccountBook');const source=buildBook(fixture());
+ source.rows[0].cbn='10.50';source.rows[0].social='-2.00';source.rows[0].others='1.00';source.totals.cbn='10.50';source.totals.social='-2.00';source.totals.others='1.00';
+ const view=presentBook(source);assert.ok(!view.columns.some(([key])=>['cbn','social'].includes(key)));assert.equal(view.rows[0].others,'9.50');assert.equal(view.totals.others,'9.50');assert.equal(view.totals.total,source.totals.total);assert.equal(source.rows[0].cbn,'10.50');assert.deepEqual(presentBook(view),view);
+});
