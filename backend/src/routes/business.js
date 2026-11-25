@@ -1,3 +1,5 @@
+const {lockMembers}=require('../services/shareCapital');
+const {assertAvailable,productOf,cancelUnused}=require('../services/internalBusinessControls');
 const {
     getMemberEligibility
 } = require("../services/eligibility");
@@ -48,7 +50,7 @@ router.get(
                 FROM business_transactions bt
                 JOIN members m
                     ON m.member_id = bt.member_id
-                WHERE bt.business_type = 'internal'
+                WHERE bt.business_type = 'internal' AND bt.status <> 'cancelled'
                 ORDER BY bt.transaction_date DESC, bt.business_id DESC
                 `
             );
@@ -134,7 +136,7 @@ router.get(
                     WHERE business_type = 'internal' AND status IN ('active', 'defaulted')
                     GROUP BY member_id
                 ) ibc ON ibc.member_id = bt.member_id
-                WHERE bt.business_type = 'internal'
+                WHERE bt.business_type = 'internal' AND bt.status <> 'cancelled'
                 ORDER BY overdueAmount DESC, bt.maturity_date, bt.business_id
             `, [asOf, asOf]);
             const businesses = rows.map((row) => {
@@ -590,6 +592,8 @@ router.post(
             |--------------------------------------------------------------------------
             */
 
+            await lockMembers(connection,[Number(memberId)]);
+            await assertAvailable(connection,Number(memberId),productCode);
             const businessNo =
                 `INT-${Date.now()}-${memberId}`;
 
@@ -784,7 +788,7 @@ router.post(
                 error
             );
 
-            return res.status(500).json({
+            return res.status(error.status || 500).json({
                 success: false,
                 message:
                     error.message ||
@@ -828,6 +832,8 @@ router.post(
             // 1. Lock business transaction
             // -----------------------------------------
 
+            const [[owner]]=await connection.query('SELECT member_id FROM business_transactions WHERE business_id=?',[businessId]);
+            if(owner)await lockMembers(connection,[owner.member_id]);
             const [businessRows] =
                 await connection.query(
                     `
@@ -865,6 +871,7 @@ router.post(
 
             const business =
                 businessRows[0];
+            await assertAvailable(connection,business.member_id,productOf(business),businessId);
 
             if (
                 business.business_type !==
@@ -1067,7 +1074,7 @@ router.post(
                 error
             );
 
-            return res.status(500).json({
+            return res.status(error.status || 500).json({
                 success: false,
                 message:
                     error.message ||
@@ -1123,6 +1130,8 @@ router.post(
             // 1. Lock approved internal business
             // -----------------------------------------
 
+            const [[owner]]=await connection.query('SELECT member_id FROM business_transactions WHERE business_id=?',[businessId]);
+            if(owner)await lockMembers(connection,[owner.member_id]);
             const [businessRows] =
                 await connection.query(
                     `
@@ -1160,6 +1169,7 @@ router.post(
 
             const business =
                 businessRows[0];
+            await assertAvailable(connection,business.member_id,productOf(business),businessId);
 
             if (
                 business.business_type !==
@@ -1669,7 +1679,7 @@ router.post(
                 error
             );
 
-            return res.status(500).json({
+            return res.status(error.status || 500).json({
                 success: false,
                 message:
                     error.message ||
@@ -1681,4 +1691,9 @@ router.post(
         }
     }
 );
+
+router.post('/internal/:businessId/cancel',authenticateToken,requireRole('Super Administrator','Manager','Accountant'),async(req,res)=>{
+ const c=await pool.getConnection();try{await c.beginTransaction();const business=await cancelUnused(c,Number(req.params.businessId),req.user.userId,req.body.reason);await c.commit();return res.json({success:true,message:'Unused application cancelled with an audit record. No financial postings were changed.',business});}catch(e){await c.rollback();return res.status(e.status||500).json({success:false,code:e.code,message:e.status?e.message:'Unable to cancel business application.'});}finally{c.release();}
+});
+
 module.exports = router;

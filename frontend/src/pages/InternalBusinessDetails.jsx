@@ -26,6 +26,7 @@ function InternalBusinessDetails() {
     const [working, setWorking] = useState(false);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
+    const [cancelReason,setCancelReason]=useState("");
     const [activation, setActivation] = useState({ paymentMethodId: "", bankAccountId: "", activationDate: "", paymentReference: "" });
 
     let user = null;
@@ -59,6 +60,7 @@ function InternalBusinessDetails() {
         } finally { setWorking(false); }
     };
 
+    const cancelApplication=async()=>{setWorking(true);setError('');try{const {data}=await api.post(`/business/internal/${businessId}/cancel`,{reason:cancelReason});setMessage(data.message);await loadBusiness();}catch(e){setError(e.response?.data?.message||'Unable to cancel application.');}finally{setWorking(false);}};
     const selectedMethod = paymentOptions.paymentMethods.find((method) => String(method.paymentMethodId) === String(activation.paymentMethodId));
 
     const activate = async (event) => {
@@ -85,7 +87,7 @@ function InternalBusinessDetails() {
             {error && <div className="form-alert error">{error}</div>}
             {message && <div className="form-alert loan-success">{message}</div>}
             {business && <>
-                <div className="page-header"><div><span className="section-eyebrow">Internal Business</span><h2>{business.businessNo}</h2><p>{business.membershipNo} — {business.memberName}</p></div><div className="page-header-actions"><span className={`status-badge ${business.status}`}>{business.status}</span>{business.status === "pending" && canApprove && <button type="button" className="primary-button" disabled={working} onClick={approve}>{working ? "Checking..." : "Approve transaction"}</button>}</div></div>
+                <div className="page-header"><div><span className="section-eyebrow">Internal Business</span><h2>{business.businessNo}</h2><p>{business.membershipNo} — {business.memberName}</p></div><div className="page-header-actions"><span className={`status-badge ${business.status}`}>{business.status}</span>{canActivate&&['pending','approved'].includes(business.status)&&<div><label>Cancellation reason<input value={cancelReason} maxLength={500} onChange={e=>setCancelReason(e.target.value)} /></label><button type="button" className="table-action-button" disabled={working||cancelReason.trim().length<5} onClick={cancelApplication}>Cancel unused application</button></div>}{business.status === "pending" && canApprove && <button type="button" className="primary-button" disabled={working} onClick={approve}>{working ? "Checking..." : "Approve transaction"}</button>}</div></div>
                 <div className="loan-detail-grid">
                     <div className="stat-card"><p className="stat-title">Cooperative cost</p><h3 className="stat-value">{money(business.costPrice)}</h3></div>
                     <div className="stat-card"><p className="stat-title">Fixed markup ({business.profitPercent}%)</p><h3 className="stat-value">{money(business.profitAmount)}</h3></div>

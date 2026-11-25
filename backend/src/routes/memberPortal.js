@@ -1,3 +1,4 @@
+const {assertAvailable}=require('../services/internalBusinessControls');
 const {isAutomaticPrepared}=require("../services/automaticReview");
 const {getMonthlyDebt,allocationIssues}=require("../services/monthlyDebt");
 const {lockMembers,FinancialValidationError}=require("../services/shareCapital");
@@ -1102,6 +1103,8 @@ router.post("/business/applications", authenticateMember, async (req, res) => {
             await connection.rollback();
             return res.status(400).json({ success: false, message: "First deduction date cannot be in the past." });
         }
+        await lockMembers(connection,[req.member.memberId]);
+        await assertAvailable(connection,req.member.memberId,productCode);
         const [settingsRows] = await connection.query(`SELECT setting_key, setting_value FROM system_settings WHERE setting_key IN ('internal_business_max_months','internal_business_profit_percent')`);
         const settings = Object.fromEntries(settingsRows.map((row) => [row.setting_key, Number(row.setting_value)]));
         const profitPercent = productCode === "STANDARD_INTERNAL" ? settings.internal_business_profit_percent || 10 : 5;
@@ -1154,7 +1157,7 @@ router.post("/business/applications", authenticateMember, async (req, res) => {
         } });
     } catch (error) {
         await connection.rollback();
-        return res.status(500).json({ success: false, message: error.message || "Unable to submit your business request." });
+        return res.status(error.status||500).json({ success: false, message: error.message || "Unable to submit your business request." });
     } finally {
         connection.release();
     }
