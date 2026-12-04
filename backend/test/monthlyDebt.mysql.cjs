@@ -52,6 +52,10 @@ const schema='coop_monthly_test_'+crypto.randomBytes(8).toString('hex'),config=a
  await pool.query('UPDATE member_opening_liability_repayments SET reversed_at=NOW()');r=await getMonthlyDebt(pool,1,today);assert.ok(r.issues.some(x=>x.includes('repayment history changed')));console.log('PASS reversal of pre-schedule repayments requires schedule review.');
  await pool.query("INSERT INTO financing_accounts VALUES(2,2,1,'active')");await pool.query('INSERT INTO financing_installments VALUES(2,2,500,50,CURDATE())');await pool.query("INSERT INTO business_transactions VALUES(2,2,'internal','active')");await pool.query('INSERT INTO business_installments VALUES(2,2,100,20,CURDATE())');
  r=await getMonthlyDebt(pool,2,today);assert.equal(r.minimums.normalLoan,450);assert.equal(r.minimums.internalBusiness,80);assert.deepEqual(r.issues,[]);console.log('PASS native installment schedules enforce their remaining amounts.');
+ await pool.query('INSERT INTO business_installments VALUES(3,2,100,0,DATE_ADD(CURDATE(),INTERVAL 5 DAY))');
+ r=await getMonthlyDebt(pool,2,today);assert.equal(r.minimums.internalBusiness,80);assert.equal(r.outstanding.internalBusiness,180);
+ const [[future]]=await pool.query("SELECT DATE_FORMAT(DATE_ADD(CURDATE(),INTERVAL 5 DAY),'%Y-%m-%d') AS day");r=await getMonthlyDebt(pool,2,future.day);assert.equal(r.minimums.internalBusiness,180);
+ console.log('PASS future business installment stays optional until its due date, while full balance remains outstanding.');
  await pool.query('UPDATE member_opening_balances SET effective_date=DATE_ADD(CURDATE(),INTERVAL 1 DAY)');r=await getMonthlyDebt(pool,1,today);assert.ok(r.issues.some(x=>x.includes('dated after this deposit')));console.log('PASS a later-dated opening balance cannot silently receive an earlier deposit.');
  await pool.query('UPDATE member_opening_balances SET effective_date=DATE_SUB(CURDATE(),INTERVAL 2 DAY),normal_loan_outstanding=0,compassion_loan_outstanding=0,internal_business_outstanding=0,external_business_outstanding=469900');
  r=await getMonthlyDebt(pool,1,today);assert.ok(r.issues.some(x=>x.includes('External')));
@@ -77,6 +81,6 @@ const schema='coop_monthly_test_'+crypto.randomBytes(8).toString('hex'),config=a
  const [[savedAudit]]=await pool.query("SELECT after_data FROM audit_logs WHERE action='set_opening_debt_schedule' ORDER BY audit_id DESC LIMIT 1");
  const auditData=typeof savedAudit.after_data==='string'?JSON.parse(savedAudit.after_data):savedAudit.after_data;assert.equal(auditData.repaymentMode,'overdue');assert.match(auditData.reason,/Expired/);
  console.log('PASS verified overdue recovery is explicit, audited and requires all available external-debt payment.');
- const [[audit]]=await pool.query("SELECT COUNT(*) n FROM audit_logs WHERE action='set_opening_debt_schedule'");assert.equal(Number(audit.n),6);console.log('14 isolated monthly-debt integration checks passed.');
+ const [[audit]]=await pool.query("SELECT COUNT(*) n FROM audit_logs WHERE action='set_opening_debt_schedule'");assert.equal(Number(audit.n),6);console.log('15 isolated monthly-debt integration checks passed.');
 }catch(e){console.log(JSON.stringify({error:e.code||e.name,message:e.name==='AssertionError'?e.message:'Isolated synthetic test failed.'}));process.exitCode=1;}
 finally{if(pool)await pool.end();if(created&&/^coop_monthly_test_[a-f0-9]{16}$/.test(schema)){await appPool.query('DROP DATABASE `'+schema+'`');console.log('Synthetic database removed.');}await appPool.end();}})();

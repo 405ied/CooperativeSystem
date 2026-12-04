@@ -1,3 +1,4 @@
+import {statementFileIssue,loanSubmissionMessage} from "../utils/loanSubmission.mjs";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import memberApi from "../api/memberApi";
@@ -99,8 +100,9 @@ function MemberLoanApplications() {
     const submit = async (event) => {
         event.preventDefault();
         if (validation) return;
-        if (form.productCode === "QH-001" && !statementFile) {
-            setError("Please select one combined PDF, JPG or PNG statement file before submitting.");
+        const fileIssue=form.productCode === "QH-001"?statementFileIssue(statementFile):"";
+        if (fileIssue) {
+            setError(fileIssue);
             return;
         }
         const applicationForm = event.currentTarget;
@@ -129,7 +131,7 @@ function MemberLoanApplications() {
                 return;
             }
             if (!handleAuthError(requestError)) {
-                setError(requestError.response?.data?.message || "Unable to submit your application.");
+                setError(loanSubmissionMessage(requestError));
             }
         } finally {
             setSubmitting(false);
