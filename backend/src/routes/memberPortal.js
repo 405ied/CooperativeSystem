@@ -1,3 +1,5 @@
+const {saveStatement,readStatement}=require('../services/statementStorage');
+const {statementUpload}=require('../services/statementUpload');
 const {assertAvailable}=require('../services/internalBusinessControls');
 const {isAutomaticPrepared}=require("../services/automaticReview");
 const {getMonthlyDebt,allocationIssues}=require("../services/monthlyDebt");
@@ -117,19 +119,14 @@ const formatLocalDate = (date) => {
 };
 
 const memberStatementRoot = path.resolve(__dirname, "../../storage/private/loan-statements");
-fs.mkdirSync(memberStatementRoot, { recursive: true });
+
 const memberStatementUpload = multer({
-    storage: multer.diskStorage({
-        destination: memberStatementRoot,
-        filename: (req, file, callback) => callback(
-            null,
-            `${Date.now()}-${crypto.randomBytes(12).toString("hex")}${path.extname(file.originalname).toLowerCase()}`
-        )
-    }),
+    storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024 },
     fileFilter: (req, file, callback) => {
         const allowed = ["application/pdf", "image/jpeg", "image/png"];
-        callback(allowed.includes(file.mimetype) ? null : new Error("Only PDF, JPG and PNG statements are accepted."), allowed.includes(file.mimetype));
+        const accepted=allowed.includes(file.mimetype)||((!file.mimetype||file.mimetype==="application/octet-stream")&&/\.(pdf|jpe?g|png)$/i.test(file.originalname||""));
+        callback(accepted ? null : Object.assign(new Error("Only PDF, JPG and PNG statements are accepted."),{code:"STATEMENT_FILE_TYPE"}), accepted);
     }
 });
 
@@ -687,7 +684,7 @@ router.post("/loans/applications/:applicationId/cancel", authenticateMember, asy
     }
 });
 
-router.post("/loans/applications", authenticateMember, memberStatementUpload.single("statement"), async (req, res) => {
+router.post("/loans/applications", authenticateMember, statementUpload(memberStatementUpload), async (req, res) => {
     let connection;
     let committed = false;
     const removeUploadedFile = () => {
@@ -816,13 +813,14 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
                 VALUES (?, ?, ?, ?)`, [result.insertId, uniqueGuarantors[index].member_id, index + 1, declaration]);
         }
         if (product.product_code === "QH-001") {
-            await connection.query(`
+            const [document]=await connection.query(`
                 INSERT INTO documents
                     (entity_type, entity_id, document_type, coverage_months, file_name, storage_key,
                      mime_type, file_size_bytes, uploaded_by, uploaded_by_member_id)
                 VALUES ('financing_application', ?, 'salary_account_statement_combined', 3, ?, ?, ?, ?, NULL, ?)
             `, [result.insertId, req.file.originalname, req.file.filename, req.file.mimetype,
                 req.file.size, memberId]);
+            await saveStatement(connection,document.insertId,req.file);
         }
         await connection.commit();
         committed = true;
@@ -847,7 +845,7 @@ router.post("/loans/applications", authenticateMember, memberStatementUpload.sin
         if (connection) await connection.rollback();
         if (!committed) removeUploadedFile();
         console.error("Member loan application error:", error);
-        return res.status(500).json({ success: false, message: error.message || "Unable to submit loan application." });
+        return res.status(error.status||500).json({ success: false, code:error.code, message: error.message || "Unable to submit loan application." });
     } finally {
         if (connection) connection.release();
     }
@@ -895,7 +893,7 @@ router.get("/loans/applications/:applicationId/statements", authenticateMember, 
 router.post(
     "/loans/applications/:applicationId/statements",
     authenticateMember,
-    memberStatementUpload.single("statement"),
+    statementUpload(memberStatementUpload),
     async (req, res) => {
         let connection;
         let committed = false;
@@ -953,6 +951,7 @@ router.post(
                 VALUES ('financing_application', ?, ?, ?, ?, ?, ?, NULL, ?)
             `, [applicationId, documentType, req.file.originalname, req.file.filename,
                 req.file.mimetype, req.file.size, req.member.memberId]);
+            await saveStatement(connection,result.insertId,req.file);
             await connection.commit();
             committed = true;
             return res.status(201).json({ success: true, document: {
@@ -961,7 +960,7 @@ router.post(
         } catch (error) {
             if (connection) await connection.rollback();
             if (!committed) removeUploadedFile();
-            return res.status(500).json({ success: false, message: error.message || "Unable to upload salary statement." });
+            return res.status(error.status||500).json({ success: false, code:error.code, message: error.message || "Unable to upload salary statement." });
         } finally {
             if (connection) connection.release();
         }
@@ -1022,7 +1021,7 @@ router.post("/loans/applications/:applicationId/submit", authenticateMember, asy
         return res.json({ success: true, message: "Normal-loan application submitted for cooperative review." });
     } catch (error) {
         await connection.rollback();
-        return res.status(500).json({ success: false, message: error.message || "Unable to submit normal-loan application." });
+        return res.status(error.status||500).json({ success: false, code:error.code, message: error.message || "Unable to submit normal-loan application." });
     } finally {
         connection.release();
     }
@@ -1046,7 +1045,7 @@ router.get("/business/options", authenticateMember, async (req, res) => {
             { productCode: "ILEYA_RAM", productName: "Ileya Ram", profitPercent: 5, minTenureMonths: 4, maxTenureMonths: 4 }
         ], eligibility });
     } catch (error) {
-        return res.status(500).json({ success: false, message: error.message || "Unable to load business options." });
+        return res.status(error.status||500).json({ success: false, code:error.code, message: error.message || "Unable to load business options." });
     } finally {
         connection.release();
     }
@@ -1077,7 +1076,7 @@ router.get("/business/applications", authenticateMember, async (req, res) => {
             maturityDate: row.maturity_date, totalPaid: Number(row.total_paid || 0), status: row.status
         })) });
     } catch (error) {
-        return res.status(500).json({ success: false, message: error.message || "Unable to load your business requests." });
+        return res.status(error.status||500).json({ success: false, code:error.code, message: error.message || "Unable to load your business requests." });
     }
 });
 

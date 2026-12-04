@@ -1,3 +1,5 @@
+const {statementUpload:withStatementUpload}=require('../services/statementUpload');
+const {saveStatement,readStatement}=require('../services/statementStorage');
 const {getMonthlyDebt,allocationIssues}=require("../services/monthlyDebt");
 const {lockMembers}=require("../services/shareCapital");
 const {
@@ -18,19 +20,14 @@ const {
 const router = express.Router();
 
 const statementRoot = path.resolve(__dirname, "../../storage/private/loan-statements");
-fs.mkdirSync(statementRoot, { recursive: true });
+
 const statementUpload = multer({
-    storage: multer.diskStorage({
-        destination: statementRoot,
-        filename: (req, file, callback) => callback(
-            null,
-            `${Date.now()}-${crypto.randomBytes(12).toString("hex")}${path.extname(file.originalname).toLowerCase()}`
-        )
-    }),
+    storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024 },
     fileFilter: (req, file, callback) => {
         const allowed = ["application/pdf", "image/jpeg", "image/png"];
-        callback(allowed.includes(file.mimetype) ? null : new Error("Only PDF, JPG and PNG statements are accepted."), allowed.includes(file.mimetype));
+        const accepted=allowed.includes(file.mimetype)||((!file.mimetype||file.mimetype==="application/octet-stream")&&/\.(pdf|jpe?g|png)$/i.test(file.originalname||""));
+        callback(accepted?null:Object.assign(new Error("Only PDF, JPG and PNG statements are accepted."),{code:"STATEMENT_FILE_TYPE"}),accepted);
     }
 });
 
@@ -776,7 +773,7 @@ router.post(
     "/applications/:applicationId/statements",
     authenticateToken,
     requireRole("Super Administrator", "Manager", "Financing Officer"),
-    statementUpload.single("statement"),
+    withStatementUpload(statementUpload),
     async (req, res) => {
         let connection;
         let committed = false;
@@ -830,6 +827,7 @@ router.post(
                 applicationId, documentType, req.file.originalname, req.file.filename,
                 req.file.mimetype, req.file.size, req.user.userId
             ]);
+            await saveStatement(connection,result.insertId,req.file);
             await connection.commit();
             committed = true;
             res.status(201).json({ success: true, document: {
@@ -838,7 +836,7 @@ router.post(
         } catch (error) {
             if (connection) await connection.rollback();
             if (!committed) removeUploadedFile();
-            res.status(500).json({ success: false, message: error.message });
+            res.status(error.status||500).json({ success: false, code:error.code, message: error.message });
         } finally {
             if (connection) connection.release();
         }
@@ -860,6 +858,8 @@ router.get(
                 LIMIT 1
             `, [Number(req.params.documentId), Number(req.params.applicationId)]);
             if (!rows.length) return res.status(404).json({ success: false, message: "Salary statement not found." });
+            const stored=await readStatement(pool,Number(req.params.documentId));
+            if(stored){res.type(rows[0].mime_type||'application/octet-stream');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, no-store');res.setHeader('Content-Disposition',`inline; filename="${path.basename(rows[0].file_name).replace(/[\r\n"]/g,'')}"`);return res.send(stored);}
             const filePath = path.resolve(statementRoot, rows[0].storage_key);
             if (!filePath.startsWith(`${statementRoot}${path.sep}`) || !fs.existsSync(filePath)) {
                 return res.status(404).json({ success: false, message: "Stored salary statement file is unavailable." });
