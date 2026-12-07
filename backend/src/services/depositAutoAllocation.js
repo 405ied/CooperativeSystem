@@ -1,3 +1,4 @@
+const {checkPostingOrder}=require('./depositTopups');
 const {allocationDigest,isAutomaticPrepared}=require("./automaticReview");
 const {planAutomaticAllocation,loadAutomaticContext}=require("./automaticPriority");
 const {pendingDepositInstructions} = require('./loanAllocations');
@@ -67,6 +68,7 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
             const [[linked]]=await connection.query('SELECT status FROM receipts WHERE receipt_id=? FOR UPDATE',[deposit.receipt_id]);
             if(!linked || linked.status!=='reversed'){const error=new Error('A linked receipt already exists; review this deposit before posting.');error.code='EXISTING_RECEIPT';throw error;}
         }
+        const linkedTopup=await checkPostingOrder(connection,deposit);
         const automaticPrepared = !automatic && await isAutomaticPrepared(connection,deposit);
         if(!automatic && !deposit.member_authorized_at && kobo(deposit.distributable_amount||0)>0n && !automaticPrepared){const e=new Error('This automatic allocation changed or has no valid preparation record. Prepare it again before final posting.');e.code='AUTO_REVIEW_REQUIRED';e.status=409;throw e;}
         const compulsory=typeof deposit.compulsory_allocations==='string'?JSON.parse(deposit.compulsory_allocations):(deposit.compulsory_allocations||{});
@@ -100,7 +102,7 @@ async function finalizePendingDeposit({pool,id,postPayment,actorId=1,automatic=f
                 const error=new Error('Debt balances changed or the posting differs from the approved fallback policy.');error.code='AUTO_ALLOCATION_MISMATCH';throw error;
             }
         }
-        if(automaticPrepared){
+        if(automaticPrepared||linkedTopup){
             for(const key of ['shares','feasibilityLevy','developmentLevy','developmentLevyArrears','registrationFee','bylawFee','passbookFee']){
                 if(kobo(receipt.allocations[key]||0)!==kobo(compulsory[key]||0)){const e=new Error('Compulsory deductions changed. Recalculate, then prepare and review the automatic allocation again.');e.code='AUTO_ALLOCATION_CHANGED';e.status=409;throw e;}
             }
@@ -136,6 +138,7 @@ async function prepareAutomaticAllocation({pool,id,postPayment,actorId=1,dryRun=
   const [[d]]=await c.query("SELECT pd.*,DATE_FORMAT(payment_date,'%Y-%m-%d') AS normalized_payment_date,NOW()>=DATE_SUB(?,INTERVAL 24 HOUR) AS fallback_due FROM pending_member_deposits pd WHERE pending_deposit_id=? FOR UPDATE",[period.allocation_deadline,id]);
   if(d.status!=='awaiting_member'||d.member_authorized_at||!Number(d.fallback_due)){await c.rollback();return {skipped:true,reason:'not_eligible'};}
   if(d.receipt_id){const [[receipt]]=await c.query('SELECT status FROM receipts WHERE receipt_id=? FOR UPDATE',[d.receipt_id]);if(receipt?.status!=='reversed'){const e=new Error('A linked posted receipt must be reviewed first.');e.code='EXISTING_RECEIPT';e.status=409;throw e;}}
+  try{await checkPostingOrder(c,d);}catch(e){if(e.code==='TOPUP_REVIEW_REQUIRED'){await c.rollback();return {skipped:true,reason:'earlier_linked_payment_unposted'};}throw e;}
   let plan,planContext,code=200,body;
   // All temporary receipt, levy and ledger writes are undone before saving the plan.
   // The member/deposit locks were taken before the savepoint and remain held.

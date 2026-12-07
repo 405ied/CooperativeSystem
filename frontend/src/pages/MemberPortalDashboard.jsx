@@ -225,6 +225,7 @@ function MemberPortalDashboard() {
                 <section className="member-action-panel">
                     <div><p className="member-eyebrow">Requests</p><h2>Self-service applications</h2></div>
                     <div className="member-action-grid">
+                        <button type="button" onClick={() => navigate("/member/loans?type=additional")}><span>Apply for additional loan</span><small>Keep the original loan maturity date</small></button>
                         <button type="button" onClick={() => navigate("/member/loans")}><span>Apply for a loan</span><small>Submit and track your request</small></button>
                         <button type="button" onClick={() => navigate("/member/business")}><span>Request a business</span><small>Submit and track cooperative goods</small></button>
                         <button type="button" onClick={() => navigate("/member/contribution")}><span>Set contribution sharing</span><small>Authorize your monthly allocation</small></button>

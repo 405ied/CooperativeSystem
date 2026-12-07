@@ -1,3 +1,4 @@
+const topups=require('../services/depositTopups');
 const {FinancialValidationError,kobo,naira}=require("../services/shareCapital");
 const {isAutomaticPrepared}=require("../services/automaticReview");
 const {getMonthlyDebt,allocationIssues:monthlyAllocationIssues}=require("../services/monthlyDebt");
@@ -3650,6 +3651,7 @@ router.post("/scheduled-payments/recalculate", authenticateToken,
 
             const recalculated = [];
             for (const deposit of deposits) {
+                await topups.assertIndependentRecalculation(pool,deposit.pending_deposit_id);
                 let previewStatus = 200;
                 let previewBody;
                 const previewResponse = {
@@ -3724,6 +3726,7 @@ router.post("/pending-deposits/:pendingDepositId/recalculate", authenticateToken
             if (!deposit) return res.status(404).json({ success: false, message: "Scheduled deposit not found." });
             if (!['awaiting_member', 'ready_to_post'].includes(deposit.status)) return res.status(409).json({ success: false, message: "Only unposted scheduled deposits can be recalculated." });
 
+            await topups.assertIndependentRecalculation(pool,pendingDepositId);
             let previewStatus = 200;
             let previewBody;
             const previewResponse = {
@@ -5254,6 +5257,23 @@ router.post("/receipts/:receiptId/reopen-allocation", authenticateToken,
             connection.release();
         }
     });
+
+router.post('/pending-deposits/:id/top-ups',authenticateToken,requireRole('Super Administrator','Manager','Accountant','Cashier','Financial Secretary'),async(req,res)=>{
+ const c=await pool.getConnection();try{
+  const id=Number(req.params.id),amount=String(req.body.totalAmount||''),date=String(req.body.paymentDate||''),reference=String(req.body.externalReference||'').trim();
+  if(!id||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!reference||reference.length>150||!/^\d+(?:\.\d{1,2})?$/.test(amount)||Number(amount)<=0)return res.status(400).json({success:false,message:'Enter a positive top-up, actual payment date and payment reference.'});
+  await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await c.beginTransaction();
+  const [[parent]]=await c.query("SELECT member_id,DATE_FORMAT(payment_date,'%Y-%m-%d') AS day FROM pending_member_deposits WHERE pending_deposit_id=?",[id]);if(!parent)throw new Error('Parent deposit not found.');await lockMembers(c,[parent.member_id]);
+  const first=await lockDepositPeriod(c,parent.day),period=await lockDepositPeriod(c,date);if(first.period_id!==period.period_id||date<parent.day)throw Object.assign(new Error('Top-up must be in the same cooperative period and not predate the original payment.'),{status:409});
+  const topology=await topups.links(c);if(topology.has(id))throw Object.assign(new Error('Add the top-up to original deposit '+topology.get(id)+', not to an existing top-up.'),{status:409});
+  const data={totalAmount:Number(amount),paymentDate:date,externalReference:reference,paymentMethodId:Number(req.body.paymentMethodId),bankAccountId:req.body.bankAccountId?Number(req.body.bankAccountId):null};
+  const [duplicates]=await c.query("SELECT pending_deposit_id FROM pending_member_deposits WHERE member_id=? AND payment_date=? AND amount=? AND external_reference=? AND status<>'cancelled' LIMIT 1",[parent.member_id,date,amount,reference]);if(duplicates.length)throw Object.assign(new Error('This top-up is already recorded. Refresh the payment list.'),{status:409});
+  const {preview}=await topups.previewTopup(c,id,data,postMemberPayment,req.user.userId);
+  const [inserted]=await c.query("INSERT INTO pending_member_deposits(member_id,payment_method_id,bank_account_id,payment_date,amount,protected_amount,distributable_amount,compulsory_allocations,external_reference,allocation_due_at,confirmed_by,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'awaiting_member')",[parent.member_id,data.paymentMethodId,data.bankAccountId,date,amount,preview.protectedAmount,preview.distributableAmount,JSON.stringify(preview.allocations),reference,period.allocation_deadline,req.user.userId]);
+  await c.query('INSERT INTO pending_deposit_topups(pending_deposit_id,parent_deposit_id,linked_by) VALUES(?,?,?)',[inserted.insertId,id,req.user.userId]);
+  await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,after_data) VALUES(?,'link_deposit_topup','pending_member_deposit',?,?)",[req.user.userId,inserted.insertId,JSON.stringify({parentDepositId:id,...data,preview})]);await c.commit();return res.status(201).json({success:true,message:'Top-up linked for combined member allocation. Each payment retains its date and reference.',pendingDepositId:inserted.insertId});
+ }catch(e){await c.rollback();return res.status(e.code==='ER_NO_SUCH_TABLE'?503:e.status||500).json({success:false,message:e.code==='ER_NO_SUCH_TABLE'?'Install migration 040 before linking top-ups.':e.message});}finally{c.release();}
+});
 
 router.post("/pending-deposits", authenticateToken,
     requireRole("Super Administrator", "Manager", "Accountant", "Cashier"), async (req, res) => {

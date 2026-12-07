@@ -1,3 +1,4 @@
+const {additionalContext,openingCommitments}=require('./additionalLoan');
 const { evaluateRetirementEligibility } = require("./retirementEligibility");
 
 async function getMemberEligibility(
@@ -213,7 +214,7 @@ if (
             LEFT JOIN financing_installments fi
                 ON fi.financing_id = fa.financing_id
             WHERE fa.member_id = ?
-              AND fa.status IN ('approved', 'active')
+              AND fa.status IN ('approved', 'active', 'restructured', 'defaulted')
               AND fp.product_code = 'QH-001'
             GROUP BY
                 fa.financing_id,
@@ -263,7 +264,7 @@ if (
             )
         );
 
-    const initialNormalLoan =
+    let initialNormalLoan =
         normalLoanRows.length > 0
             ? {
                 financingId:
@@ -279,6 +280,9 @@ if (
                     normalLoanRows[0].maturity_date
             }
             : null;
+
+    const additionalLoan=await additionalContext(connection,memberId);
+    if(additionalLoan.available)initialNormalLoan={...(initialNormalLoan||{}),maturityDate:additionalLoan.maturityDate};
 
     // -----------------------------------------
     // 4. Active normal + compassion loan
@@ -300,7 +304,7 @@ if (
             WHERE fa.member_id = ?
               AND fa.status IN (
                     'approved',
-                    'active'
+                    'active', 'restructured', 'defaulted'
               )
               AND fp.product_code IN (
                     'QH-001',
@@ -310,7 +314,7 @@ if (
             [memberId]
         );
 
-    const loanMonthlyObligation =
+    let loanMonthlyObligation =
         Number(
             loanRows[0]
                 ?.loan_monthly_obligation || 0
@@ -361,7 +365,12 @@ if (
         }
     }
 
-     // -----------------------------------------
+     const importedCommitments=await openingCommitments(connection,memberId);
+    loanMonthlyObligation+=importedCommitments.loanMonthly;
+    businessMonthlyObligation+=importedCommitments.businessMonthly;
+    if(importedCommitments.issues.length){additionalLoan.available=false;additionalLoan.message=importedCommitments.issues.join(' ');}
+
+    // -----------------------------------------
     // 6. Salary affordability
     // -----------------------------------------
 
@@ -490,6 +499,7 @@ if (
         maximumAdditionalNormalLoan:
             maximumAdditionalNormalLoan,
 
+        additionalLoan,
         initialNormalLoan:
             initialNormalLoan
     };

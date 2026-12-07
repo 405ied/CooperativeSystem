@@ -1,6 +1,6 @@
 import {statementFileIssue,loanSubmissionMessage} from "../utils/loanSubmission.mjs";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import memberApi from "../api/memberApi";
 
 const money = (value) => new Intl.NumberFormat("en-NG", {
@@ -22,10 +22,11 @@ const applicationGuidance = (application) => {
 
 function MemberLoanApplications() {
     const navigate = useNavigate();
+    const [searchParams]=useSearchParams();
     const [products, setProducts] = useState([]);
     const [eligibility, setEligibility] = useState(null);
     const [applications, setApplications] = useState([]);
-    const [form, setForm] = useState({ productCode: "QH-001", amount: "", tenureMonths: "", purpose: "", guarantorOne: "", guarantorTwo: "", transactionPin: "" });
+    const [form, setForm] = useState({ productCode: searchParams.get("type")==="additional"?"QH-ADD":"QH-001", amount: "", tenureMonths: "", purpose: "", guarantorOne: "", guarantorTwo: "", transactionPin: "" });
     const [statementFile, setStatementFile] = useState(null);
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
@@ -68,6 +69,7 @@ function MemberLoanApplications() {
 
     useEffect(() => { load(); }, [load]);
 
+    useEffect(()=>{if(form.productCode==='QH-ADD'){const p=products.find(x=>x.productCode==='QH-ADD');if(p?.remainingPayments)setForm(current=>({...current,tenureMonths:String(p.remainingPayments)}));}},[products,form.productCode]);
     const selectedProduct = products.find((product) => product.productCode === form.productCode);
     const activeUpdates = applications.filter((application) => ["submitted", "under_review"].includes(application.status)).length;
     const completedDecisions = applications.filter((application) => ["approved", "rejected"].includes(application.status)).length;
@@ -77,6 +79,7 @@ function MemberLoanApplications() {
     const validation = useMemo(() => {
         const amount = Number(form.amount || 0);
         const tenure = Number(form.tenureMonths || 0);
+        if(form.productCode==="QH-ADD"&&!eligibility?.additionalLoan?.available)return eligibility?.additionalLoan?.message||"An additional loan requires a verified existing normal loan.";
         if (eligibility && !eligibility.retirementEligibility?.canApplyForLoans) return eligibility.retirementEligibility?.message || "New loans are unavailable within 18 months of mandatory retirement.";
         if (!amount || !tenure || !selectedProduct || !eligibility) return "";
         if (selectedProduct.maxAmount !== null && amount > selectedProduct.maxAmount) {
@@ -89,18 +92,18 @@ function MemberLoanApplications() {
             return `The estimated installment exceeds your available monthly capacity of ${money(eligibility.availableMonthlyCapacity)}.`;
         }
         return "";
-    }, [eligibility, form.amount, form.tenureMonths, monthlyInstallment, selectedProduct]);
+    }, [eligibility, form.amount, form.tenureMonths, monthlyInstallment, selectedProduct,form.productCode]);
 
     const update = (event) => {
         const { name, value } = event.target;
-        setForm((current) => ({ ...current, [name]: value }));
+        setForm((current) => ({ ...current, [name]: value,...(name==="productCode"&&value==="QH-ADD"?{tenureMonths:String(products.find(p=>p.productCode==="QH-ADD")?.remainingPayments||"")}: {}) }));
         setSuccess("");
     };
 
     const submit = async (event) => {
         event.preventDefault();
         if (validation) return;
-        const fileIssue=form.productCode === "QH-001"?statementFileIssue(statementFile):"";
+        const fileIssue=["QH-001","QH-ADD"].includes(form.productCode)?statementFileIssue(statementFile):"";
         if (fileIssue) {
             setError(fileIssue);
             return;
@@ -118,7 +121,7 @@ function MemberLoanApplications() {
             body.append("guarantorOne", form.guarantorOne.trim());
             body.append("guarantorTwo", form.guarantorTwo.trim());
             body.append("transactionPin", form.transactionPin);
-            if (form.productCode === "QH-001" && statementFile) body.append("statement", statementFile);
+            if (["QH-001","QH-ADD"].includes(form.productCode) && statementFile) body.append("statement", statementFile);
             const { data } = await memberApi.post("/loans/applications", body);
             setSuccess(`${data.message} Reference: ${data.application.applicationNo}`);
             setForm((current) => ({ ...current, amount: "", tenureMonths: "", purpose: "", guarantorOne: "", guarantorTwo: "", transactionPin: "" }));
@@ -169,19 +172,19 @@ function MemberLoanApplications() {
                         <div><p className="member-eyebrow">New application</p><h2>Request details</h2></div>
                         <label>Loan type
                             <select name="productCode" value={form.productCode} onChange={update} disabled={loading}>
-                                {products.map((product) => <option key={product.productCode} value={product.productCode}>{product.productName}</option>)}
+                                {products.map((product) => <option key={product.productCode} value={product.productCode} disabled={product.available===false}>{product.productName}</option>)}
                             </select>
                         </label>
-                        <label>Amount requested (NGN)
+                        {form.productCode==="QH-ADD"&&<p className="member-rule-note">No new guarantors. First repayment: {selectedProduct?.firstDueDate}. Ends with the original loan: {selectedProduct?.maturityDate}. If already paid manually, contact the office to reconcile it before another disbursement.</p>}<label>Amount requested (NGN)
                             <input name="amount" type="number" min="1" step="0.01" inputMode="decimal" value={form.amount} onChange={update} required />
                         </label>
                         <label>Repayment tenure (months)
-                            <input name="tenureMonths" type="number" min="1" max={selectedProduct?.maxTenureMonths || 18} inputMode="numeric" value={form.tenureMonths} onChange={update} required />
+                            <input name="tenureMonths" readOnly={form.productCode==="QH-ADD"} type="number" min="1" max={selectedProduct?.maxTenureMonths || 18} inputMode="numeric" value={form.tenureMonths} onChange={update} required />
                         </label>
                         <label>Purpose
                             <textarea name="purpose" rows="4" maxLength="255" value={form.purpose} onChange={update} required placeholder="Briefly explain why you need this financing" />
                         </label>
-                        {form.productCode !== "CL-001" && <>
+                        {!["CL-001","QH-ADD"].includes(form.productCode) && <>
                             <label>First guarantor membership number
                                 <input name="guarantorOne" value={form.guarantorOne} onChange={update} required placeholder="OS/A/13/0045" />
                             </label>
@@ -191,9 +194,9 @@ function MemberLoanApplications() {
                         </>}
                         <label>Your transaction PIN
                             <input name="transactionPin" type="password" inputMode="numeric" pattern="[0-9]{4,6}" maxLength="6" value={form.transactionPin} onChange={(event) => setForm(current => ({...current, transactionPin: event.target.value.replace(/\D/g, '')}))} required />
-                            <span className="member-rule-note">{form.productCode === "CL-001" ? "This authorizes your request." : "This authorizes the request. Your two guarantors will separately approve it with their own PINs."}</span>
+                            <span className="member-rule-note">{["CL-001","QH-ADD"].includes(form.productCode) ? "This authorizes your request." : "This authorizes the request. Your two guarantors will separately approve it with their own PINs."}</span>
                         </label>
-                        {form.productCode === "QH-001" && <label>Combined salary-account statements (minimum 3 months)
+                        {["QH-001","QH-ADD"].includes(form.productCode) && <label>Combined salary-account statements (minimum 3 months)
                             <input name="statement" type="file" accept="application/pdf,image/jpeg,image/png"
                                 onChange={(event) => setStatementFile(event.target.files?.[0] || null)} required />
                             <span className="member-rule-note">Upload one PDF, JPG or PNG file containing all three months. Maximum size: 10 MB.</span>
@@ -202,7 +205,7 @@ function MemberLoanApplications() {
                         <div className="member-loan-estimate"><span>Estimated monthly installment</span><strong>{money(monthlyInstallment)}</strong></div>
                         <label className="member-declaration">
                             <input type="checkbox" required />
-                            <span>{form.productCode === "QH-001"
+                            <span>{["QH-001","QH-ADD"].includes(form.productCode)
                                 ? "I confirm that this request is accurate and the attached file contains at least three months of salary-account statements."
                                 : "I confirm that this request is accurate and may be reviewed under cooperative rules."}</span>
                         </label>

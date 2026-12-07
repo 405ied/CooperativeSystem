@@ -1,3 +1,4 @@
+const {checkAdditionalApproval,addMonths,additionalLinks}=require('../services/additionalLoan');
 const {statementUpload:withStatementUpload}=require('../services/statementUpload');
 const {saveStatement,readStatement}=require('../services/statementStorage');
 const {getMonthlyDebt,allocationIssues}=require("../services/monthlyDebt");
@@ -92,6 +93,7 @@ router.get(
                 `
             );
 
+            const extensions=await additionalLinks(pool,rows.map(row=>row.application_id));
             const applications = rows.map((row) => {
                     let complianceReview = row.compliance_review;
                     if (typeof complianceReview === "string") {
@@ -125,7 +127,8 @@ router.get(
                     membershipNo: row.membership_no,
                     memberName: row.member_name,
                     productCode: row.product_code,
-                    productName: row.product_name,
+                    productName: extensions.has(Number(row.application_id))?`Additional normal loan (first ${extensions.get(Number(row.application_id)).firstDueDate}; ends ${extensions.get(Number(row.application_id)).maturityDate})`:row.product_name,
+                    additionalLoan:extensions.get(Number(row.application_id))||null,
                     financingId: row.financing_id,
                     financingNo: row.financing_no,
                     financingStatus: row.financing_status,
@@ -957,6 +960,7 @@ router.post(
         const connection = await pool.getConnection();
 
         try {
+            await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
             await connection.beginTransaction();
 
             const applicationId = Number(
@@ -1037,6 +1041,7 @@ router.post(
 
             const application =
                 applications[0];
+            await lockMembers(connection,[application.member_id]);
 
             if (application.requires_guarantors) {
                 const [guarantorStatus] = await connection.query(`SELECT
@@ -1251,7 +1256,8 @@ router.post(
                 });
             }
 
-            const maturityDate =
+            const additionalApproval=await checkAdditionalApproval(connection,applicationId,application.member_id,firstDueDate,tenure);
+            let maturityDate =
                 new Date(firstDue);
 
             maturityDate.setMonth(
@@ -1260,6 +1266,7 @@ router.post(
                 1
             );
 
+            if(additionalApproval)maturityDate=new Date(additionalApproval.maturity+'T00:00:00');
             if (
                 application.product_code === "QH-001" &&
                 eligibility.initialNormalLoan?.maturityDate
@@ -1387,6 +1394,8 @@ router.post(
                     installmentNo -
                     1
                 );
+
+                if(additionalApproval){const anchored=new Date(addMonths(additionalApproval.maturity,installmentNo-tenure)+'T00:00:00');dueDate.setTime(anchored.getTime());}
 
                 let principalDue;
 

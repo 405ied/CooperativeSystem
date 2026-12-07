@@ -1,3 +1,5 @@
+const topups=require('../services/depositTopups');
+const {additionalContext,saveAdditional,additionalLinks}=require('../services/additionalLoan');
 const {saveStatement,readStatement}=require('../services/statementStorage');
 const {statementUpload}=require('../services/statementUpload');
 const {assertAvailable}=require('../services/internalBusinessControls');
@@ -452,6 +454,7 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
             FROM pending_member_deposits pd LEFT JOIN cooperative_periods cp ON pd.payment_date BETWEEN cp.start_date AND cp.end_date WHERE pd.member_id = ?
               AND pd.status IN ('awaiting_member', 'ready_to_post') ORDER BY pd.confirmed_at DESC`,
         [req.member.memberId]);
+        const topupLinks=await topups.links(pool);
         const preparedById=new Map();for(const row of rows)preparedById.set(row.pending_deposit_id,await isAutomaticPrepared(pool,row));
         const monthlyById=new Map();
         for(const row of rows){
@@ -459,7 +462,7 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
             monthlyById.set(row.pending_deposit_id,await getMonthlyDebt(pool,req.member.memberId,date));
         }
         return res.json({ success: true, deposits: rows.map(row => ({
-            automaticPrepared:preparedById.get(row.pending_deposit_id),monthlyDebt:monthlyById.get(row.pending_deposit_id), pendingDepositId: row.pending_deposit_id, paymentDate: row.payment_date,
+            automaticPrepared:preparedById.get(row.pending_deposit_id),monthlyDebt:monthlyById.get(row.pending_deposit_id), pendingDepositId: row.pending_deposit_id, topUpOf:topupLinks.get(Number(row.pending_deposit_id))||null, paymentDate: row.normalized_payment_date,
             amount: Number(row.amount), protectedAmount: Number(row.protected_amount),
             distributableAmount: Number(row.distributable_amount),
             compulsoryAllocations: row.compulsory_allocations,
@@ -475,6 +478,8 @@ router.get("/pending-deposits", authenticateMember, async (req, res) => {
         return res.status(500).json({ success: false, message: "Unable to load deposits awaiting allocation." });
     }
 });
+
+router.put('/pending-deposit-groups/:id/allocation',authenticateMember,async(req,res)=>{const c=await pool.getConnection();try{const values=allocationValues(req.body);if(!Array.isArray(req.body.depositIds))throw Object.assign(new Error('Refresh linked deposits before authorizing.'),{status:400});await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await c.beginTransaction();await topups.authorizeGroup(c,Number(req.params.id),req.member.memberId,values,req.body.depositIds);await c.commit();return res.json({success:true,message:'Combined allocation authorized. Staff will post the individual payments in date order.'});}catch(e){await c.rollback();return res.status(e.status||500).json({success:false,message:e.status?e.message:'Unable to authorize linked top-ups.'});}finally{c.release();}});
 
 router.put("/pending-deposits/:pendingDepositId/allocation", authenticateMember, async (req, res) => {
     const c=await pool.getConnection();
@@ -564,7 +569,7 @@ router.get("/loans/options", authenticateMember, async (req, res) => {
         const eligibility = await getMemberEligibility(connection, req.member.memberId);
         return res.json({
             success: true,
-            products: products.map(product => ({
+            products: [...products.map(product => ({
                 productCode: product.product_code,
                 productName: product.product_name,
                 minAmount: product.min_amount === null ? null : Number(product.min_amount),
@@ -573,7 +578,7 @@ router.get("/loans/options", authenticateMember, async (req, res) => {
                     : Number(eligibility.maximumAdditionalNormalLoan),
                 minTenureMonths: Math.max(1, Number(product.min_tenure_months || 1)),
                 maxTenureMonths: product.product_code === "CL-001" ? 5 : 18
-            })),
+            })),{productCode:"QH-ADD",productName:"Additional normal loan",minAmount:1,maxAmount:Number(eligibility.maximumAdditionalNormalLoan),minTenureMonths:eligibility.additionalLoan?.remainingPayments||1,maxTenureMonths:eligibility.additionalLoan?.remainingPayments||1,available:Boolean(eligibility.additionalLoan?.available),...eligibility.additionalLoan}],
             eligibility
         });
     } catch (error) {
@@ -609,6 +614,7 @@ router.get("/loans/applications", authenticateMember, async (req, res) => {
             ORDER BY app.application_date DESC, app.application_id DESC
         `, [req.member.memberId]);
         const applicationIds = rows.map(row => row.application_id);
+        const extensions=await additionalLinks(pool,applicationIds);
         let guarantorsByApplication = {};
         if (applicationIds.length) {
             const [guarantorRows] = await pool.query(`SELECT guarantor_request.application_id, guarantor_request.status,
@@ -627,7 +633,8 @@ router.get("/loans/applications", authenticateMember, async (req, res) => {
                 applicationNo: row.application_no,
                 applicationDate: row.application_date,
                 productCode: row.product_code,
-                productName: row.product_name,
+                productName:extensions.has(Number(row.application_id))?"Additional normal loan":row.product_name,
+                additionalLoan:extensions.get(Number(row.application_id))||null,
                 requestedAmount: Number(row.requested_amount),
                 requestedTenureMonths: Number(row.requested_tenure_months),
                 purpose: row.purpose,
@@ -701,7 +708,9 @@ router.post("/loans/applications", authenticateMember, statementUpload(memberSta
         await connection.beginTransaction();
         const memberId = req.member.memberId;
         const requestBody = req.body || {};
-        const productCode = String(requestBody.productCode || "").trim();
+        const requestedProduct=String(requestBody.productCode||"").trim();
+        const isAdditional=requestedProduct==="QH-ADD";
+        const productCode=isAdditional?"QH-001":requestedProduct;
         const requestedAmount = Number(requestBody.amount);
         const requestedTenure = Number(requestBody.tenureMonths);
         const purpose = String(requestBody.purpose || "").trim();
@@ -718,12 +727,15 @@ router.post("/loans/applications", authenticateMember, statementUpload(memberSta
             removeUploadedFile();
             return res.status(400).json({ success: false, message: "Purpose cannot exceed 255 characters." });
         }
-        const requiresGuarantors = productCode !== "CL-001";
+        const requiresGuarantors = productCode !== "CL-001" && !isAdditional;
         if (requiresGuarantors && (!guarantorNumbers[0] || !guarantorNumbers[1] || guarantorNumbers[0].toLowerCase() === guarantorNumbers[1].toLowerCase())) {
             await connection.rollback(); removeUploadedFile();
             return res.status(400).json({ success: false, message: "Enter two different cooperative membership numbers as guarantors." });
         }
 
+        await lockMembers(connection,[memberId]);
+        const additional=isAdditional?await additionalContext(connection,memberId):null;
+        if(isAdditional&&(!additional.available||requestedTenure!==additional.remainingPayments))throw new FinancialValidationError(additional.message||"Use the remaining term of the original loan.","ADDITIONAL_LOAN_TERM_REQUIRED");
         await verifyMemberPin(connection, req.member.portalAccountId, requestBody.transactionPin);
         const [guarantors] = requiresGuarantors ? await connection.query(`SELECT DISTINCT m.member_id, m.membership_no,
             mpa.transaction_pin_hash, mpa.status AS portal_status
@@ -768,6 +780,7 @@ router.post("/loans/applications", authenticateMember, statementUpload(memberSta
             removeUploadedFile();
             return res.status(403).json({ success: false, message: eligibility.retirementEligibility.message || "New loans are unavailable within 18 months of your mandatory retirement date.", retirementEligibility: eligibility.retirementEligibility });
         }
+        if(isAdditional&&!eligibility.additionalLoan?.available)throw new FinancialValidationError(eligibility.additionalLoan?.message||'Original loan terms require review.','ADDITIONAL_LOAN_TERM_REQUIRED');
         const proposedMonthlyInstallment = Number((requestedAmount / requestedTenure).toFixed(2));
         if (product.product_code === "QH-001" && requestedAmount > eligibility.maximumAdditionalNormalLoan) {
             await connection.rollback();
@@ -806,6 +819,7 @@ router.post("/loans/applications", authenticateMember, statementUpload(memberSta
                  requested_tenure_months, purpose, application_date, status, requires_guarantors)
             VALUES (?, ?, ?, ?, ?, ?, CURDATE(), ?, ?)
         `, [memberId, product.product_id, applicationNo, requestedAmount, requestedTenure, purpose, initialStatus, requiresGuarantors ? 1 : 0]);
+        if(isAdditional)await saveAdditional(connection,result.insertId,additional);
         const declaration = "I voluntarily guarantee this loan and accept liability under the cooperative rules if the applicant defaults.";
         for (let index = 0; requiresGuarantors && index < uniqueGuarantors.length; index += 1) {
             await connection.query(`INSERT INTO loan_application_guarantors
@@ -828,7 +842,7 @@ router.post("/loans/applications", authenticateMember, statementUpload(memberSta
             success: true,
             message: requiresGuarantors
                 ? "Application saved and sent to both guarantors. It will reach cooperative officials after both guarantors accept."
-                : "Compassion Loan application submitted successfully. No guarantors are required.",
+                : isAdditional?"Additional loan submitted for review with the original maturity date. No new guarantors are required.":"Compassion Loan application submitted successfully. No guarantors are required.",
             application: {
                 applicationId: result.insertId,
                 applicationNo,

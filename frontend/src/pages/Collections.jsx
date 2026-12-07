@@ -1,3 +1,4 @@
+import PendingDepositTopUp from "../components/PendingDepositTopUp";
 import {
     useEffect,
     useMemo,
@@ -1097,6 +1098,7 @@ function Collections() {
                             <div><strong>{money(deposit.amount)}</strong><span>{money(deposit.protectedAmount)} compulsory · {money(deposit.distributableAmount)} member allocation</span><span>{deposit.status === "ready_to_post" ? (deposit.automaticPrepared ? "Automatic allocation ready for staff review" : Number(deposit.distributableAmount) === 0 ? "Compulsory only - ready to post" : "Member authorized") : deposit.status === "processing" ? "Posting in progress" : deposit.automaticReviewRequired ? "Automatic allocation needs staff review" : deposit.automaticEligible ? "Eligible - allocation not yet prepared" : "Awaiting member"}</span><span>Automatic allocation from {new Date(deposit.automaticAllocationAt).toLocaleString("en-NG",{timeZone:"Africa/Lagos"})} (Nigeria time)</span></div>
                             <div className="report-actions">
                                 {deposit.status==='awaiting_member'&&deposit.automaticEligible&&<button type="button" className="table-action-button" disabled={preparingAutomaticId===deposit.pendingDepositId} onClick={()=>prepareAutomaticDeposit(deposit.pendingDepositId)}>{preparingAutomaticId===deposit.pendingDepositId?'Preparing…':'Prepare automatic allocation'}</button>}
+                                <PendingDepositTopUp deposit={deposit} onSaved={loadPage}/>
                                 {['awaiting_member', 'ready_to_post'].includes(deposit.status) && <button type="button" className="table-action-button" disabled={recalculatingDepositId === deposit.pendingDepositId} onClick={() => recalculateDeposit(deposit.pendingDepositId)}>{recalculatingDepositId === deposit.pendingDepositId ? "Recalculating..." : "Recalculate"}</button>}
                                 {deposit.status === "ready_to_post" && <button type="button" className="table-action-button" disabled={previewingDepositId === deposit.pendingDepositId} onClick={() => previewDepositAllocation(deposit.pendingDepositId)}>{previewingDepositId === deposit.pendingDepositId ? "Previewing..." : "Preview allocation"}</button>}
                                 {deposit.status==='ready_to_post'&&<button type="button" className="primary-button" disabled={!allocationPreview?.valid || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>}
