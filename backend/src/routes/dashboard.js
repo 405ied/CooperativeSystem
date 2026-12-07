@@ -1,3 +1,4 @@
+const {STAFF_ROLES}=require('../services/staffAccess');
 const express = require("express");
 const pool = require("../db");
 
@@ -21,12 +22,7 @@ const router = express.Router();
 router.get(
     "/summary",
     authenticateToken,
-    requireRole(
-        "Super Administrator",
-        "Manager",
-        "Accountant",
-        "Cashier"
-    ),
+    requireRole(...STAFF_ROLES),
     async (req, res) => {
 
         const connection =

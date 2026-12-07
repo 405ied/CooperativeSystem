@@ -1,0 +1,1 @@
+module.exports.STAFF_ROLES=Object.freeze(["Member Officer", "credit_officer", "super_admin", "Super Administrator", "Manager", "Accountant", "Cashier", "Financing Officer", "Auditor", "President", "Vice President", "Treasurer", "Financial Secretary", "Assistant Financial Secretary", "General Secretary", "Assistant General Secretary", "Ex Officio", "PRO"]);

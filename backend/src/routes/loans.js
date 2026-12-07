@@ -1,3 +1,4 @@
+const {STAFF_ROLES}=require('../services/staffAccess');
 const {checkAdditionalApproval,addMonths,additionalLinks}=require('../services/additionalLoan');
 const {statementUpload:withStatementUpload}=require('../services/statementUpload');
 const {saveStatement,readStatement}=require('../services/statementStorage');
@@ -722,6 +723,26 @@ router.post(
         }
     }
 );
+// Staff comments are separate from salary compliance clearance and approval.
+router.get('/applications/:applicationId/staff-reviews',authenticateToken,requireRole(...STAFF_ROLES),async(req,res)=>{
+ try{
+  const [applications]=await pool.query('SELECT application_id FROM financing_applications WHERE application_id=?',[Number(req.params.applicationId)]);
+  if(!applications.length)return res.status(404).json({success:false,message:'Loan application not found.'});
+  const [reviews]=await pool.query("SELECT al.audit_id AS reviewId,al.user_id AS reviewerId,u.full_name AS reviewerName,al.created_at AS reviewedAt,al.after_data AS details FROM audit_logs al LEFT JOIN users u ON u.user_id=al.user_id WHERE al.entity_type='financing_application' AND al.entity_id=? AND al.action='staff_loan_review' ORDER BY al.audit_id DESC",[Number(req.params.applicationId)]);
+  return res.json({success:true,reviews});
+ }catch(e){return res.status(500).json({success:false,message:'Unable to load staff reviews.'});}
+});
+router.post('/applications/:applicationId/staff-reviews',authenticateToken,requireRole(...STAFF_ROLES),async(req,res)=>{
+ const findings=String(req.body.findings||'').trim(),recommendation=String(req.body.recommendation||'');
+ if(!findings||findings.length>5000||!['support','concerns','further_review'].includes(recommendation))return res.status(400).json({success:false,message:'Enter review findings (up to 5,000 characters) and a recommendation.'});
+ const c=await pool.getConnection();try{
+  await c.beginTransaction();const [[application]]=await c.query('SELECT application_id,status FROM financing_applications WHERE application_id=? FOR UPDATE',[Number(req.params.applicationId)]);
+  if(!application){await c.rollback();return res.status(404).json({success:false,message:'Loan application not found.'});}
+  if(!['submitted','under_review'].includes(application.status)){await c.rollback();return res.status(409).json({success:false,message:'This application is no longer awaiting review.'});}
+  await c.query("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,after_data,ip_address,user_agent) VALUES(?,'staff_loan_review','financing_application',?,?,?,?)",[req.user.userId,application.application_id,JSON.stringify({findings,recommendation}),req.ip||null,req.get('user-agent')||null]);
+  await c.commit();return res.status(201).json({success:true,message:'Staff review recorded.'});
+ }catch(e){await c.rollback();return res.status(500).json({success:false,message:'Unable to save staff review.'});}finally{c.release();}
+});
 router.get(
     "/applications/:applicationId/compliance",
     authenticateToken,

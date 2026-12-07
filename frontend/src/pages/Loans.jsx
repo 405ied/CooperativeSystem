@@ -26,6 +26,9 @@ function Loans() {
     const [success, setSuccess] = useState(null);
     const [approval, setApproval] = useState(null);
     const [approving, setApproving] = useState(false);
+    const [staffReviews,setStaffReviews]=useState([]);
+    const [staffReview,setStaffReview]=useState({findings:'',recommendation:'further_review'});
+    const [staffReviewBusy,setStaffReviewBusy]=useState(false);
     const [compliance, setCompliance] = useState(null);
     const [statementFile, setStatementFile] = useState(null);
     const [complianceBusy, setComplianceBusy] = useState(false);
@@ -40,6 +43,10 @@ function Loans() {
     const canApprove = (storedUser?.roles || []).some((role) =>
         ["Super Administrator", "Manager"].includes(role)
     );
+
+    const canReadStatements=(storedUser?.roles||[]).some(role=>['Super Administrator','Manager','Financing Officer'].includes(role));
+    const loadStaffReviews=async(id)=>{const {data}=await api.get(`/loans/applications/${id}/staff-reviews`);setStaffReviews(data.reviews||[]);};
+    const saveStaffReview=async(event)=>{event.preventDefault();setStaffReviewBusy(true);setError('');try{await api.post(`/loans/applications/${approval.applicationId}/staff-reviews`,staffReview);setStaffReview({findings:'',recommendation:'further_review'});await loadStaffReviews(approval.applicationId);}catch(e){setError(e.response?.data?.message||'Unable to save staff review.');}finally{setStaffReviewBusy(false);}};
 
     const parseReview = (latestReview) => {
         if (!latestReview?.review) return null;
@@ -58,11 +65,13 @@ function Loans() {
         setCompliance(null);
         setStatementFile(null);
         setReview({ salaryVerified: false, interestBasedBorrowingDetected: false, findings: "", recommendation: "proceed" });
-        if (approval?.productCode === "QH-001") {
+        setStaffReviews([]);setStaffReview({findings:'',recommendation:'further_review'});
+        if(approval)loadStaffReviews(approval.applicationId).catch(e=>setError(e.response?.data?.message||'Unable to load staff reviews.'));
+        if (canReadStatements && approval?.productCode === "QH-001") {
             loadCompliance(approval.applicationId)
                 .catch((requestError) => setError(requestError.response?.data?.message || "Unable to load salary-statement compliance."));
         }
-    }, [approval?.applicationId, approval?.productCode]);
+    }, [approval?.applicationId, approval?.productCode,canReadStatements]);
 
     const loadApplications = () => api.get("/loans/applications")
         .then(({ data }) => setApplications(data.applications || []));
@@ -305,11 +314,20 @@ function Loans() {
                 {approval && (
                     <div className="loan-approval-form">
                         <div>
-                            <span className="section-eyebrow">Executive review</span>
-                            <h3>Approve {approval.applicationNo}</h3>
-                            <p>Confirm the principal, tenure, and first cooperative due date. Eligibility is rechecked by the server.</p>
+                            <span className="section-eyebrow">Loan review</span>
+                            <h3>Review {approval.applicationNo}</h3>
+                            <p>Review this application and record your findings for the approving officers.</p>
                         </div>
-                        {approval.productCode === "QH-001" && (
+                        <div className="dashboard-panel">
+                            <h3>Staff reviews</h3>
+                            {staffReviews.map(item=>{let details=item.details||{};if(typeof details==='string'){try{details=JSON.parse(details);}catch{details={};}}return <div key={item.reviewId}><strong>{item.reviewerName||'Staff reviewer'}</strong><p>{details.recommendation?.replaceAll('_',' ')}: {details.findings}</p><small>{new Date(item.reviewedAt).toLocaleString()}</small></div>;})}
+                            <form className="form-grid" onSubmit={saveStaffReview}>
+                                <label className="payment-field"><span>Recommendation</span><select value={staffReview.recommendation} onChange={e=>setStaffReview(v=>({...v,recommendation:e.target.value}))}><option value="further_review">Further review needed</option><option value="support">Support application</option><option value="concerns">Concerns raised</option></select></label>
+                                <label className="payment-field loan-field-full"><span>Review findings</span><textarea required maxLength={5000} value={staffReview.findings} onChange={e=>setStaffReview(v=>({...v,findings:e.target.value}))}/></label>
+                                <button className="primary-button" disabled={staffReviewBusy}>{staffReviewBusy?'Saving...':'Save staff review'}</button>
+                            </form>
+                        </div>
+                        {canReadStatements && approval.productCode === "QH-001" && (
                             <div className="dashboard-panel loan-rule-card">
                                 <span className="section-eyebrow">Salary-account compliance</span>
                                 <h3>{compliance?.uploadedMonths >= 3 ? "Combined statement received" : "Statement required"}</h3>
@@ -326,7 +344,7 @@ function Loans() {
                                             : document.documentType.replace("salary_account_statement_", "").replace("_", "-")} — {document.fileName}
                                     </button>
                                 ))}
-                                {compliance?.uploadedMonths >= 3 && (
+                                {canApprove && compliance?.uploadedMonths >= 3 && (
                                     <form className="form-grid" onSubmit={saveComplianceReview}>
                                         <label className="payment-field"><span>Salary verified</span><select value={String(review.salaryVerified)} onChange={(event) => setReview((current) => ({ ...current, salaryVerified: event.target.value === "true" }))}><option value="false">No</option><option value="true">Yes</option></select></label>
                                         <label className="payment-field"><span>Interest-based borrowing found</span><select value={String(review.interestBasedBorrowingDetected)} onChange={(event) => setReview((current) => ({ ...current, interestBasedBorrowingDetected: event.target.value === "true" }))}><option value="false">No</option><option value="true">Yes</option></select></label>
@@ -337,7 +355,7 @@ function Loans() {
                                 )}
                             </div>
                         )}
-                        <form onSubmit={approve}>
+                        {canApprove && <form onSubmit={approve}>
                             <div className="form-grid">
                                 <label className="payment-field"><span>Approved amount (NGN)</span><input type="number" min="0.01" step="0.01" required value={approval.approvedAmount} onChange={(event) => setApproval((current) => ({ ...current, approvedAmount: event.target.value }))} /></label>
                                 <label className="payment-field"><span>Approved tenure</span><input type="number" min="1" max={approval.productCode === "CL-001" ? 5 : 18} required value={approval.approvedTenureMonths} onChange={(event) => setApproval((current) => ({ ...current, approvedTenureMonths: event.target.value }))} /></label>
@@ -347,7 +365,8 @@ function Loans() {
                                 <button type="button" className="refresh-button" onClick={() => setApproval(null)}>Cancel</button>
                                 <button className="primary-button" disabled={approving || (approval.productCode === "QH-001" && !(compliance?.latestReview?.reviewCurrent && parseReview(compliance?.latestReview)?.salaryVerified && !parseReview(compliance?.latestReview)?.interestBasedBorrowingDetected && parseReview(compliance?.latestReview)?.recommendation === "proceed"))}>{approving ? "Approving..." : "Approve and create schedule"}</button>
                             </div>
-                        </form>
+                        </form>}
+                        {!canApprove && <button type="button" className="refresh-button" onClick={()=>setApproval(null)}>Close review</button>}
                     </div>
                 )}
                 <div className="table-wrapper">
@@ -364,7 +383,7 @@ function Loans() {
                                 <td><span className={`status-badge ${application.status}`}>{application.status}</span></td>
                                 <td>{application.financingId ? (
                                     <button type="button" className="table-action-button" onClick={() => navigate(`/loans/${application.financingId}`)}>View schedule</button>
-                                ) : canApprove && ["submitted", "under_review"].includes(application.status) ? (
+                                ) : ["submitted", "under_review"].includes(application.status) ? (
                                     <button type="button" className="table-action-button" onClick={() => setApproval({
                                         ...application,
                                         approvedAmount: application.requestedAmount,
