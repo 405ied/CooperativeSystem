@@ -12,7 +12,7 @@ const emptyCustomer = {
     identificationType: "NIN", identificationNo: "", contactPersonName: "",
     contactPersonPhone: "", contactPersonEmail: "", refereeMemberId: "",
 };
-const emptyBusiness = { customerId: "", itemDescription: "", costPrice: "", tenureMonths: "", transactionDate: "", firstDueDate: "" };
+const emptyBusiness = { guarantorMemberId:"",customerId: "", itemDescription: "", costPrice: "", tenureMonths: "", transactionDate: "", firstDueDate: "" };
 
 function ExternalBusiness() {
     const navigate = useNavigate();
@@ -140,6 +140,7 @@ function ExternalBusiness() {
                 <div className="panel-header"><div><span className="section-eyebrow">New transaction</span><h3>External purchase request</h3></div></div>
                 <div className="form-grid">
                     <label className="payment-field loan-field-full"><span>External customer</span><select required value={business.customerId} onChange={(event) => setBusiness({ ...business, customerId: event.target.value })}><option value="">Select active customer</option>{customers.filter((item) => item.status === "active").map((item) => <option key={item.customerId} value={item.customerId}>{item.customerNo} — {item.fullName}</option>)}</select></label>
+                    <label className="payment-field loan-field-full"><span>Member guarantor for this transaction</span><select required value={business.guarantorMemberId} onChange={e=>setBusiness({...business,guarantorMemberId:e.target.value})}><option value="">Select member guarantor</option>{members.map(m=><option key={m.memberId||m.member_id} value={m.memberId||m.member_id}>{m.membershipNo||m.membership_no} — {m.memberName||[m.first_name,m.middle_name,m.last_name].filter(Boolean).join(' ')}</option>)}</select><small>The member must have an active portal and transaction PIN. Registration as a referee does not authorize this purchase. Each new business requires fresh consent in the member portal.</small></label>
                     <label className="payment-field loan-field-full"><span>Item or asset</span><textarea rows="3" required value={business.itemDescription} onChange={(event) => setBusiness({ ...business, itemDescription: event.target.value })} /></label>
                     <label className="payment-field"><span>Cooperative cost (NGN)</span><input type="number" min="0.01" step="0.01" required value={business.costPrice} onChange={(event) => setBusiness({ ...business, costPrice: event.target.value })} /></label>
                     <label className="payment-field"><span>Tenure</span><input type="number" min="1" max="5" required value={business.tenureMonths} onChange={(event) => setBusiness({ ...business, tenureMonths: event.target.value })} /></label>
