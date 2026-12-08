@@ -1,6 +1,6 @@
 import {groupMemberDeposits} from "../utils/groupMemberDeposits.mjs";
 import {memberAllocationState} from "../utils/memberAllocationState.mjs";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import memberApi from "../api/memberApi";
 
@@ -18,8 +18,6 @@ function AllocationFields({ form, onChange, disabled, legacyCombined = false }) 
 
 function MemberContributionInstruction() {
     const navigate = useNavigate();
-    const [form, setForm] = useState(empty);
-    const [instruction, setInstruction] = useState(null);
     const [deposits, setDeposits] = useState([]);
     const [allocations, setAllocations] = useState({});
     const [loading, setLoading] = useState(true);
@@ -44,8 +42,6 @@ function MemberContributionInstruction() {
             setAllocationSupported(supported);
             if (!supported) setError("Compassion-loan allocation is not available yet. Please contact the cooperative before saving an allocation.");
             const standing = standingResponse.data.instruction;
-            setInstruction(standing);
-            if (standing) setForm(formValues(standing));
             const pending = groupMemberDeposits(depositResponse.data.deposits || []).filter(deposit => Number(deposit.distributableAmount) > 0);
             setDeposits(pending);
             setAllocations(Object.fromEntries(pending.map((deposit) => [deposit.pendingDepositId,
@@ -58,17 +54,6 @@ function MemberContributionInstruction() {
     }, [handleError]);
 
     useEffect(() => { load(); }, [load]);
-    const total = useMemo(() => Object.values(form).reduce((sum, value) => sum + Number(value || 0), 0), [form]);
-    const changeStanding = (event) => setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
-    const saveStanding = async (event) => {
-        event.preventDefault(); if (!allocationSupported) return; setSaving(true); setError(""); setSuccess("");
-        try {
-            const payload = { ...Object.fromEntries(Object.entries(form).map(([key, value]) => [key, Number(value || 0)])), loanAllocationMode: "separate" };
-            const { data } = await memberApi.put("/contribution-instruction", payload);
-            setInstruction(data.instruction); setSuccess(data.message);
-        } catch (requestError) { handleError(requestError); }
-        finally { setSaving(false); }
-    };
     const changeDeposit = (id, event) => setAllocations((current) => ({ ...current, [id]: { ...current[id], [event.target.name]: event.target.value } }));
     const authorizeDeposit = async (event, deposit) => {
         event.preventDefault(); if (!allocationSupported) return; setSaving(true); setError(""); setSuccess("");
@@ -83,7 +68,7 @@ function MemberContributionInstruction() {
     };
 
     return <div className="member-portal-shell">
-        <header className="member-portal-header"><div><p className="member-eyebrow">My contribution</p><h1>Contribution allocation</h1><p>Allocate confirmed deposits and manage your default instruction</p></div><Link className="member-header-link" to="/member/dashboard">Back to dashboard</Link></header>
+        <header className="member-portal-header"><div><p className="member-eyebrow">My contribution</p><h1>Contribution allocation</h1><p>Authorize the distribution of your confirmed deposits</p></div><Link className="member-header-link" to="/member/dashboard">Back to dashboard</Link></header>
         <main className="member-portal-main member-loan-main">
             {error && <div className="member-form-error" role="alert">{error}</div>}{success && <div className="member-form-success" role="status">{success}</div>}
             <section className="member-panel"><div><p className="member-eyebrow">Action required</p><h2>Deposits awaiting allocation</h2><button type="button" className="table-action-button" disabled={loading||saving} onClick={load}>Refresh contribution information</button><p>You can allocate your deposit until the 19th of the cooperative period’s closing month. Respond before the cutoff shown below. If you do not respond, your balance after compulsory deductions covers business first, then compassion loan, then normal loan under the repayment rules. Active standing instructions are followed after required monthly minimums. Otherwise outstanding business is cleared before loans; the compassion period limit remains. Any money left after permitted debt repayments goes to ordinary savings.</p></div>
@@ -103,12 +88,7 @@ function MemberContributionInstruction() {
                     </form>;
                 })}</div>
             </section>
-            <section className="member-loan-layout"><form className="member-panel member-loan-form" onSubmit={saveStanding}>
-                <div><p className="member-eyebrow">Default arrangement</p><h2>My standing monthly instruction</h2></div>{instruction?.loanAllocationMode === "combined" && Number(instruction.loanPayment) > 0 && <p className="member-form-error">Your previous saved loan amount of {money(instruction.loanPayment)} combined normal and compassion loans. Enter the amounts in the correct separate boxes and save to replace that instruction. The old saved instruction remains unchanged until you save.</p>}<p className="member-rule-note">This prefills future deposits. You can still change an individual deposit before authorizing it.</p>
-                <AllocationFields form={form} onChange={changeStanding} disabled={loading || !allocationSupported} /><div className="member-loan-estimate"><span>Planned monthly total</span><strong>{money(total)}</strong></div>
-                <label className="member-declaration"><input type="checkbox" required /><span>I authorize the cooperative to retain this as my default contribution arrangement.</span></label>
-                <button className="member-primary-button" disabled={loading || saving || total <= 0}>{saving ? "Saving..." : instruction ? "Update standing instruction" : "Save standing instruction"}</button>
-            </form><aside className="member-panel member-eligibility-card"><p className="member-eyebrow">Protection</p><h2>How every deposit is handled</h2><ol className="member-contribution-rules"><li>The cooperative confirms the money received.</li><li>You allocate the confirmed amount.</li><li>Compulsory obligations remain first.</li><li>Staff performs the final posting and your receipt appears.</li></ol><p className="member-rule-note">A confirmed deposit is not spendable or withdrawable until final posting.</p></aside></section>
+            <aside className="member-panel member-eligibility-card"><p className="member-eyebrow">Protection</p><h2>How every deposit is handled</h2><ol className="member-contribution-rules"><li>The cooperative confirms the money received.</li><li>You allocate the confirmed amount.</li><li>Compulsory obligations remain first.</li><li>Staff performs the final posting and your receipt appears.</li></ol><p className="member-rule-note">A confirmed deposit is not spendable or withdrawable until final posting.</p></aside>
         </main>
     </div>;
 }

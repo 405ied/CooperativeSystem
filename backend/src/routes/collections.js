@@ -20,7 +20,7 @@ const {
 
 const router = express.Router();
 const {planAutomaticAllocation,loadAutomaticContext,automaticPlanIssues}=require("../services/automaticPriority");
-const { finalizePendingDeposit, prepareAutomaticAllocation, runAutomaticBatch } = require("../services/depositAutoAllocation");
+const { staffAllocationInstructions, staffAllocationDigest, staffAllocationIssues, finalizePendingDeposit, prepareAutomaticAllocation, runAutomaticBatch } = require("../services/depositAutoAllocation");
 const { automaticAllocatorAuth } = require("../middleware/automaticAllocatorAuth");
 const scheduledPaymentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -5356,8 +5356,17 @@ router.get("/pending-deposits", authenticateToken,
     }
 });
 
+// Keep existing preview and posting access. Editing a system suggestion uses finance approval roles.
+function authorizeStaffAllocation(req, res, next) {
+    if (req.body?.staffAllocation === undefined) return next();
+    if (!req.body.staffAllocation || typeof req.body.staffAllocation !== "object" || Array.isArray(req.body.staffAllocation)) {
+        return res.status(400).json({ success: false, message: "Enter valid allocation amounts." });
+    }
+    return requireRole("Super Administrator", "Financial Secretary")(req, res, next);
+}
+
 router.post("/pending-deposits/:pendingDepositId/preview-allocation", authenticateToken,
-    requireRole("Super Administrator", "Financial Secretary", "Manager", "Accountant", "Cashier"), async (req, res) => {
+    requireRole("Super Administrator", "Financial Secretary", "Manager", "Accountant", "Cashier"), authorizeStaffAllocation, async (req, res) => {
         try {
             const pendingDepositId = Number(req.params.pendingDepositId);
             const [rows] = await pool.query(`
@@ -5375,6 +5384,14 @@ router.post("/pending-deposits/:pendingDepositId/preview-allocation", authentica
             const compulsory = typeof deposit.compulsory_allocations === "string"
                 ? JSON.parse(deposit.compulsory_allocations || "{}")
                 : (deposit.compulsory_allocations || {});
+            const automaticPrepared = await isAutomaticPrepared(pool, deposit);
+            const edited = req.body?.staffAllocation !== undefined;
+            if (edited && !automaticPrepared) {
+                return res.status(409).json({ success: false, code: "AUTO_REVIEW_REQUIRED", message: "This deposit no longer has an editable system suggestion." });
+            }
+            const fullInstructions = edited
+                ? staffAllocationInstructions(deposit, req.body.staffAllocation)
+                : pendingDepositInstructions(deposit, compulsory);
             let previewStatus = 200;
             let previewBody;
             const previewResponse = {
@@ -5388,15 +5405,14 @@ router.post("/pending-deposits/:pendingDepositId/preview-allocation", authentica
                 paymentDate: deposit.normalized_payment_date,
                 totalAmount: Number(deposit.amount),
                 externalReference: deposit.external_reference,
-                instructions: pendingDepositInstructions(deposit, compulsory),
+                instructions: fullInstructions,
                 scheduledAllocationOverride: true,
                 disableStandingInstruction: true,
                 previewOnly: true
-            } }, previewResponse,{automaticAllocation:await isAutomaticPrepared(pool,deposit)});
+            } }, previewResponse,{automaticAllocation:automaticPrepared && !edited});
             if (previewStatus >= 400 || !previewBody?.success) return res.status(previewStatus).json(previewBody || { success: false, message: "Unable to preview this allocation." });
 
             const allocations = previewBody.preview.allocations || {};
-            const fullInstructions = pendingDepositInstructions(deposit, compulsory);
             const requested = Object.fromEntries(["loanPayment","compassionLoanPayment","businessPayment","externalBusinessPayment","targetSavings","ordinarySavings"].map(key=>[key,fullInstructions[key]]));
             const applied = {
                 loanPayment: fullInstructions.loanAllocationMode === "combined" ? Number((Number(allocations.normalLoan || 0) + Number(allocations.compassionLoan || 0)).toFixed(2)) : Number(allocations.normalLoan || 0),
@@ -5411,12 +5427,14 @@ router.post("/pending-deposits/:pendingDepositId/preview-allocation", authentica
             if (applied.businessPayment + 0.009 < requested.businessPayment) issues.push(`Internal business repayment requested ${requested.businessPayment.toFixed(2)} but only ${applied.businessPayment.toFixed(2)} can be applied.`);
             if (applied.targetSavings + 0.009 < requested.targetSavings) issues.push(`Iléya or Ramadan savings requested ${requested.targetSavings.toFixed(2)} but only ${applied.targetSavings.toFixed(2)} can be applied.`);
 
-            return res.json({ success: true, valid: issues.length === 0, issues, requested, applied, loanAllocationMode: fullInstructions.loanAllocationMode,
+            if (edited) issues.push(...staffAllocationIssues(fullInstructions, compulsory, allocations));
+            return res.json({ success: true, valid: issues.length === 0, issues, requested, applied,
+                ...(edited ? { staffAllocation: requested, reviewDigest: staffAllocationDigest(deposit, fullInstructions) } : {}), loanAllocationMode: fullInstructions.loanAllocationMode,
                 compulsoryAmount: Number(deposit.protected_amount), distributableAmount: Number(deposit.distributable_amount),
                 membershipNo: deposit.membership_no });
         } catch (error) {
             console.error("Pending deposit allocation preview error:", error);
-            return res.status(500).json({ success: false, message: error.message || "Unable to preview this allocation." });
+            return res.status(error.status || 500).json({ success: false, code: error.code, message: error.message || "Unable to preview this allocation." });
         }
     });
 
@@ -5429,9 +5447,9 @@ router.post('/pending-deposits/:pendingDepositId/prepare-automatic-allocation',a
  });
 
 router.post("/pending-deposits/:pendingDepositId/finalize", authenticateToken,
-    requireRole("Super Administrator", "Financial Secretary", "Manager", "Accountant", "Cashier"), async (req, res) => {
+    requireRole("Super Administrator", "Financial Secretary", "Manager", "Accountant", "Cashier"), authorizeStaffAllocation, async (req, res) => {
         try {
-            const result = await finalizePendingDeposit({ pool, id: Number(req.params.pendingDepositId), postPayment: postMemberPayment, actorId: req.user.userId });
+            const result = await finalizePendingDeposit({ pool, id: Number(req.params.pendingDepositId), postPayment: postMemberPayment, actorId: req.user.userId, staffAllocation: req.body?.staffAllocation, reviewDigest: req.body?.reviewDigest });
             if (result.skipped) return res.status(409).json({success:false,message:"The deposit must be member-authorized and not already posted."});
             return res.status(201).json({success:true,message:"Reviewed allocation posted successfully.",receipt:result.receipt});
         } catch(error) {

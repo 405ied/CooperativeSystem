@@ -46,6 +46,7 @@ function Collections() {
     const [previewingDepositId, setPreviewingDepositId] = useState(null);
     const [preparingAutomaticId,setPreparingAutomaticId]=useState(null);
     const [allocationPreviews, setAllocationPreviews] = useState({});
+    const [allocationEdits, setAllocationEdits] = useState({});
     const [receipts, setReceipts] = useState([]);
     const [receiptSearch, setReceiptSearch] = useState("");
     const [reversingReceipt, setReversingReceipt] = useState(null);
@@ -553,26 +554,29 @@ function Collections() {
     const finalizeDeposit = async (pendingDepositId) => {
         setFinalizingId(pendingDepositId); setError(""); setSuccess("");
         try {
-            const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/finalize`);
+            const { staffAllocation, reviewDigest } = allocationPreviews[pendingDepositId] || {};
+            const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/finalize`, { staffAllocation, reviewDigest });
+            setAllocationEdits((current) => { const next = { ...current }; delete next[pendingDepositId]; return next; });
             setResult(data.receipt);
             setSuccess("Reviewed allocation posted successfully. The receipt is ready.");
             setAllocationPreviews((current) => { const next = { ...current }; delete next[pendingDepositId]; return next; });
             await loadPage();
         } catch (requestError) {
             setError(requestError.response?.data?.message || "Unable to post this allocated deposit.");
-            if (["ALLOCATION_MISMATCH","AUTO_ALLOCATION_CHANGED","AUTO_REVIEW_REQUIRED","MONTHLY_DEBT_MINIMUM"].includes(requestError.response?.data?.code)) {
+            if (["ALLOCATION_MISMATCH","AUTO_ALLOCATION_CHANGED","AUTO_REVIEW_REQUIRED","MONTHLY_DEBT_MINIMUM","STAFF_ALLOCATION_CHANGED"].includes(requestError.response?.data?.code)) {
                 setAllocationPreviews((current) => { const next = { ...current }; delete next[pendingDepositId]; return next; });
                 await loadPage();
             }
         } finally { setFinalizingId(null); }
     };
 
-    const previewDepositAllocation = async (pendingDepositId) => {
+    const previewDepositAllocation = async (pendingDepositId, staffAllocation) => {
         setPreviewingDepositId(pendingDepositId);
         setError("");
         setSuccess("");
         try {
-            const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/preview-allocation`);
+            const { data } = await api.post(`/collections/pending-deposits/${pendingDepositId}/preview-allocation`, { staffAllocation });
+            if (!staffAllocation) setAllocationEdits((current) => { const next = { ...current }; delete next[pendingDepositId]; return next; });
             setAllocationPreviews((current) => ({ ...current, [pendingDepositId]: data }));
             setSuccess(data.valid ? "Allocation preview is ready and the selected repayments can be applied." : "Allocation preview found amounts that cannot be applied as requested. Return it to the member for correction.");
         } catch (requestError) {
@@ -1086,10 +1090,15 @@ function Collections() {
 
             <section className="dashboard-panel pending-deposit-panel">
                 <div className="panel-header"><div><span className="section-eyebrow">Two-stage posting</span><h3>Deposits awaiting completion</h3><p>Only current-period development and feasibility levies are reserved; members allocate the balance.</p><small>Restoring October levy payments credits the same amounts to members’ Ordinary Savings, preserving the original bank receipts.</small></div><div className="report-actions"><button type="button" className="table-action-button" disabled={restoringOctoberLevies || loading || recalculatingSchedule} onClick={restoreOctoberScheduledLevies}>{restoringOctoberLevies ? "Restoring..." : "Restore October Levies & Recalculate"}</button><button type="button" className="table-action-button" disabled={recalculatingSchedule || loading || restoringOctoberLevies} onClick={recalculateScheduledDeposits}>{recalculatingSchedule ? "Recalculating..." : "Recalculate Scheduled Deposits"}</button><button type="button" className="secondary-button" onClick={loadPage}>Refresh</button></div></div>
-                <div className="form-alert"><strong>Unposted deposits: {money(pendingDeposits.reduce((sum,deposit)=>sum+deposit.amount,0))}</strong><p>These confirmed deposits are not yet included in posted receipts or the accounting journals. Keep this total in your bank reconciliation until posting completes.</p><p>Automatic allocation starts on the 19th of the cooperative period’s closing month (Nigeria time). It is based on the monthly period, not on when the deposit was confirmed. After compulsory deductions, loan and internal-business debts share the balance in proportion to what is owed. Savings receives a remainder only after both debts are cleared. Member-authorized allocations are preserved.</p></div>
+                <div className="form-alert"><strong>Unposted deposits: {money(pendingDeposits.reduce((sum,deposit)=>sum+deposit.amount,0))}</strong><p>These confirmed deposits are not yet included in posted receipts or the accounting journals. Keep this total in your bank reconciliation until posting completes.</p><p>From the 19th of the closing month (Nigeria time), the system suggests allocations for deposits the member has yet to authorize. The Financial Secretary or Super Administrator can edit the suggestion and preview the result before final posting.</p></div>
                 {!pendingDeposits.length && <p className="member-empty-state">There are no deposits awaiting member allocation.</p>}
                 <div className="pending-deposit-list">{pendingDeposits.map((deposit) => {
                     const allocationPreview = allocationPreviews[deposit.pendingDepositId];
+                    const edit = allocationEdits[deposit.pendingDepositId];
+                    const editing = canReverse && deposit.automaticPrepared && Boolean(edit);
+                    const editedPreview = editing && Object.entries(edit).every(([key, value]) =>
+                        Number(value) === allocationPreview?.staffAllocation?.[key]);
+                    const reviewing = previewingDepositId === deposit.pendingDepositId || finalizingId === deposit.pendingDepositId;
                     const allocationOrder={businessPayment:0,externalBusinessPayment:1,compassionLoanPayment:2,loanPayment:3,targetSavings:4,ordinarySavings:5};
                     const allocationNames = { loanPayment: allocationPreview?.loanAllocationMode === "combined" ? "Combined loan repayment (previous instruction)" : "Normal loan repayment", compassionLoanPayment: "Compassion loan repayment", externalBusinessPayment:"External loan/business repayment",externalBusiness:"External loan/business repayment",businessPayment: "Internal business repayment", normalLoan: "Normal loan repayment", compassionLoan: "Compassion loan repayment", internalBusiness: "Internal business repayment", developmentLevyArrears: "Development levy arrears", developmentLevy: "Current development levy", feasibilityLevy: "Feasibility levy", targetSavings: "Iléya or Ramadan savings", ordinarySavings: "Ordinary savings" };
                     return <article key={deposit.pendingDepositId}>
@@ -1101,14 +1110,34 @@ function Collections() {
                                 <PendingDepositTopUp deposit={deposit} onSaved={loadPage}/>
                                 {['awaiting_member', 'ready_to_post'].includes(deposit.status) && <button type="button" className="table-action-button" disabled={recalculatingDepositId === deposit.pendingDepositId} onClick={() => recalculateDeposit(deposit.pendingDepositId)}>{recalculatingDepositId === deposit.pendingDepositId ? "Recalculating..." : "Recalculate"}</button>}
                                 {deposit.status === "ready_to_post" && <button type="button" className="table-action-button" disabled={previewingDepositId === deposit.pendingDepositId} onClick={() => previewDepositAllocation(deposit.pendingDepositId)}>{previewingDepositId === deposit.pendingDepositId ? "Previewing..." : "Preview allocation"}</button>}
-                                {deposit.status==='ready_to_post'&&<button type="button" className="primary-button" disabled={!allocationPreview?.valid || finalizingId === deposit.pendingDepositId} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>}
+                                {deposit.status==='ready_to_post'&&<button type="button" className="primary-button" disabled={!allocationPreview?.valid || reviewing || (editing && !editedPreview)} onClick={() => finalizeDeposit(deposit.pendingDepositId)}>{finalizingId === deposit.pendingDepositId ? "Posting..." : "Final post"}</button>}
                             </div>
                         </div>
                         {allocationPreview && <div className={`pending-deposit-preview ${allocationPreview.valid ? "valid" : "invalid"}`}>
                             <strong>{allocationPreview.valid ? "Preview: allocation can be posted" : "Preview: staff review needed"}</strong>
-                            <span>Compulsory deductions: {money(allocationPreview.compulsoryAmount)} · Available for member allocation: {money(allocationPreview.distributableAmount)}</span>
+                            <span>Compulsory deductions: {money(allocationPreview.compulsoryAmount)} · Available to allocate: {money(allocationPreview.distributableAmount)}</span>
+                            {canReverse && deposit.automaticPrepared && (
+                                editing ? <div>
+                                    <p>Allocate the full {money(allocationPreview.distributableAmount)} across these fields.</p>
+                                    <div className="form-grid">{Object.keys(allocationOrder).map((key) => <label key={key}>
+                                        {allocationNames[key]}
+                                        <input type="number" min="0" step="0.01" value={edit[key]} disabled={reviewing}
+                                            onChange={(event) => {
+                                                const value = event.target.value;
+                                                setAllocationEdits((current) => ({ ...current, [deposit.pendingDepositId]: { ...edit, [key]: value } }));
+                                            }} />
+                                    </label>)}</div>
+                                    <button type="button" className="table-action-button" disabled={reviewing}
+                                        onClick={() => previewDepositAllocation(deposit.pendingDepositId, edit)}>
+                                        {reviewing ? "Working…" : "Preview edited allocation"}
+                                    </button>
+                                </div> : <button type="button" className="table-action-button" disabled={reviewing}
+                                    onClick={() => setAllocationEdits((current) => ({ ...current, [deposit.pendingDepositId]: allocationPreview.requested }))}>
+                                    Edit suggested allocation
+                                </button>
+                            )}
                             <div className="allocation-preview-columns">
-                                <div>{deposit.automaticPrepared&&<p>Active standing instructions apply after required monthly minimums, counting payments already posted this period. Unassigned money clears business before loans: foodstuff, Iléya ram, then commodities. Target savings requires an instruction.</p>}<b>{deposit.automaticPrepared?"Automatic allocation plan":"Member requested"}</b>{Object.entries(allocationPreview.requested || {}).sort(([a],[b])=>(allocationOrder[a]??9)-(allocationOrder[b]??9)).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
+                                <div>{deposit.automaticPrepared&&!allocationPreview.staffAllocation&&<p>Active standing instructions apply after required monthly minimums, counting payments already posted this period. Unassigned money clears business before loans: foodstuff, Iléya ram, then commodities. Target savings requires an instruction.</p>}<b>{allocationPreview.staffAllocation ? "Staff-edited allocation" : deposit.automaticPrepared ? "Suggested allocation" : "Member requested"}</b>{Object.entries(allocationPreview.requested || {}).sort(([a],[b])=>(allocationOrder[a]??9)-(allocationOrder[b]??9)).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
                                 <div><b>Calculated posting</b>{Object.entries(allocationPreview.applied || {}).sort(([a],[b])=>(allocationOrder[a]??9)-(allocationOrder[b]??9)).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => <span key={key}>{allocationNames[key] || key}: <strong>{money(amount)}</strong></span>)}</div>
                             </div>
                             {allocationPreview.issues?.map((issue) => <small key={issue}>{issue}</small>)}
