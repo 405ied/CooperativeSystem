@@ -1,3 +1,4 @@
+const guarantees=require('../services/externalBusinessGuarantees');
 const express = require("express");
 const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
@@ -300,6 +301,7 @@ router.post("/refresh-overdue", authenticateToken, requireRole("Super Administra
 router.post("/", authenticateToken, manageRoles, async (req, res) => {
     const connection = await pool.getConnection();
     try {
+        await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         await connection.beginTransaction();
         const { customerId, itemDescription, costPrice, tenureMonths, transactionDate, firstDueDate } = req.body;
         const cost = Number(costPrice);
@@ -347,6 +349,8 @@ router.post("/", authenticateToken, manageRoles, async (req, res) => {
             regularInstallmentCents / 100, transactionDate, firstDueDate,
             formatDate(maturity), req.user.userId
         ]);
+
+        await guarantees.request(connection,result.insertId,Number(req.body.guarantorMemberId),req.user.userId);
 
         const approvalReference = `EXT-APR-${Date.now()}-${result.insertId}`;
         const [approval] = await connection.query(`
@@ -419,7 +423,7 @@ router.post("/", authenticateToken, manageRoles, async (req, res) => {
         });
     } catch (error) {
         await connection.rollback();
-        res.status(500).json({ success: false, message: error.message });
+        res.status(error.status||500).json({ success: false, code:error.code, message: error.message });
     } finally {
         connection.release();
     }
@@ -588,7 +592,7 @@ router.get("/:businessId", authenticateToken, async (req, res) => {
             totalPaid: Number(row.total_paid || 0),
             outstandingBalance: Number((Number(row.selling_price) - Number(row.total_paid || 0)).toFixed(2)),
             status: row.status,
-            riskProfile, reviewHistory,
+            riskProfile, reviewHistory, guarantee:await guarantees.info(pool,businessId),
             repayments: repayments.map((item) => ({ ...item, amount: Number(item.amount) })),
             installments: installments.map((item) => ({
                 ...item, installmentNo: Number(item.installmentNo),
@@ -599,6 +603,10 @@ router.get("/:businessId", authenticateToken, async (req, res) => {
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
+});
+
+router.post('/:businessId/guarantee',authenticateToken,manageRoles,async(req,res)=>{
+ const c=await pool.getConnection();try{await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await c.beginTransaction();const result=await guarantees.request(c,Number(req.params.businessId),Number(req.body.guarantorMemberId),req.user.userId);await c.commit();return res.status(201).json({success:true,guarantee:result,message:'The guarantor can review this business in their member portal under Guarantee requests.'});}catch(e){await c.rollback();return res.status(e.status||500).json({success:false,code:e.code,message:e.message});}finally{c.release();}
 });
 
 router.post("/:businessId/approve", authenticateToken, requireRole("Super Administrator", "Manager"), async (req, res) => {
@@ -684,6 +692,7 @@ router.post("/:businessId/approve", authenticateToken, requireRole("Super Admini
 router.post("/:businessId/activate", authenticateToken, requireRole("Super Administrator", "Manager", "Accountant"), async (req, res) => {
     const connection = await pool.getConnection();
     try {
+        await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         await connection.beginTransaction();
         const businessId = Number(req.params.businessId);
         const { paymentMethodId, bankAccountId, activationDate, paymentReference } = req.body;
@@ -704,6 +713,7 @@ router.post("/:businessId/activate", authenticateToken, requireRole("Super Admin
             return res.status(409).json({ success: false, message: "Only an approved external business can be activated." });
         }
         const business = businessRows[0];
+        await guarantees.assertAccepted(connection,businessId);
 
         const [methods] = await connection.query(
             "SELECT payment_method_id, code, name FROM payment_methods WHERE payment_method_id = ? AND is_active = TRUE LIMIT 1",
@@ -770,7 +780,7 @@ router.post("/:businessId/activate", authenticateToken, requireRole("Super Admin
         res.json({ success: true, message: "External business activated and accounting entries posted.", journal: { journalId: journal.insertId, referenceNo } });
     } catch (error) {
         await connection.rollback();
-        res.status(500).json({ success: false, message: error.message });
+        res.status(error.status||500).json({ success: false, code:error.code, message: error.message });
     } finally {
         connection.release();
     }

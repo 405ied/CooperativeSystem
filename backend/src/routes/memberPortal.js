@@ -1,3 +1,4 @@
+const externalGuarantees=require('../services/externalBusinessGuarantees');
 const topups=require('../services/depositTopups');
 const {additionalContext,saveAdditional,additionalLinks}=require('../services/additionalLoan');
 const {saveStatement,readStatement}=require('../services/statementStorage');
@@ -72,14 +73,18 @@ router.get("/guarantees", authenticateMember, async (req, res) => {
             JOIN financing_products fp ON fp.product_id = app.product_id
             JOIN members m ON m.member_id = app.member_id
             WHERE guarantor_request.guarantor_member_id = ? ORDER BY guarantor_request.requested_at DESC`, [req.member.memberId]);
-        return res.json({ success: true, guarantees: rows.map(row => ({
+        return res.json({ success: true, guarantees: [...rows.map(row => ({
             requestId: row.request_id, status: row.status, requestedAt: row.requested_at, respondedAt: row.responded_at,
             liabilityDeclaration: row.liability_declaration, applicationNo: row.application_no,
             requestedAmount: Number(row.requested_amount), requestedTenureMonths: Number(row.requested_tenure_months),
             purpose: row.purpose, productName: row.product_name, applicantMembershipNo: row.applicant_membership_no,
             applicantName: row.applicant_name
-        })) });
+        })),...await externalGuarantees.list(pool,req.member.memberId)] });
     } catch (error) { return res.status(500).json({ success: false, message: "Unable to load guarantee requests." }); }
+});
+
+router.post('/external-guarantees/:businessId/respond',authenticateMember,async(req,res)=>{
+ const c=await pool.getConnection();try{await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await c.beginTransaction();await externalGuarantees.respond(c,Number(req.params.businessId),req.member,req.body||{},{ip:req.ip||null,userAgent:String(req.get('user-agent')||'').slice(0,255)});await c.commit();return res.json({success:true,message:req.body.decision==='accepted'?'Consent to this external business recorded.':'External business guarantee declined. Disbursement remains blocked.'});}catch(e){if([401,423].includes(e.status))await c.commit();else await c.rollback();return res.status(e.status||500).json({success:false,code:e.code,message:e.message});}finally{c.release();}
 });
 
 router.post("/guarantees/:requestId/respond", authenticateMember, async (req, res) => {
