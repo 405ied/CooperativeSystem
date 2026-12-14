@@ -1786,7 +1786,7 @@
 /* ==========================================================
    STAFF DASHBOARD MOBILE NAVIGATION AND APPROVAL WORKFLOWS
    ========================================================== */
-@media (max-width: 700px) {
+@media (max-width: 1199px) {
     .sidebar {
         display: flex;
         position: fixed;
@@ -1957,3 +1957,266 @@
 .members-sort-control { display: flex; align-items: center; gap: 8px; color: #42564b; font-size: 0.9rem; }
 .members-sort-control select { max-width: 100%; padding: 10px 12px; border: 1px solid #d7e2db; border-radius: 8px; background: #fff; color: #213d2e; font: inherit; }
 @media (max-width: 680px) { .members-sort-control { width: 100%; flex-wrap: wrap; } .members-sort-control select { flex: 1; min-width: 0; } }
+
+
+/* ==========================================================
+   COOPERATIVE PERIODS RESPONSIVE REFINEMENT V1
+   ========================================================== */
+
+.period-layout {
+    display: grid;
+    grid-template-columns:
+        repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: 20px;
+    align-items: start;
+}
+
+.period-layout > *,
+.period-layout .dashboard-panel,
+.period-open-form > *,
+.period-open-fields > * {
+    min-width: 0;
+}
+
+.period-summary-grid {
+    display: grid;
+    grid-template-columns:
+        repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+    gap: 12px;
+}
+
+.period-summary-grid > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.period-summary-grid strong {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+
+.period-layout .panel-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.period-readiness {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.period-blockers {
+    overflow-wrap: break-word;
+    line-height: 1.6;
+}
+
+.period-list-item {
+    flex-wrap: wrap;
+}
+
+.period-list-item > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.period-open-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 20px;
+}
+
+.period-open-form > div:first-child {
+    flex: 1 1 280px;
+}
+
+.period-open-fields {
+    display: grid;
+    grid-template-columns:
+        repeat(2, minmax(0, 1fr));
+    flex: 1 1 280px;
+    gap: 12px;
+    width: 100%;
+    align-items: end;
+}
+
+.period-open-fields .payment-field {
+    width: 100%;
+    min-width: 0;
+}
+
+.period-open-fields input,
+.period-open-fields select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    min-height: 44px;
+}
+
+.period-open-fields > button {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 44px;
+}
+
+.period-status-action textarea {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.period-status-action button {
+    max-width: 100%;
+    white-space: normal;
+}
+
+.period-history .history-row {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 1199px) {
+    .period-layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .period-open-form {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .period-open-form > div:first-child,
+    .period-open-fields {
+        flex: none;
+        width: 100%;
+    }
+}
+
+@media (max-width: 599px) {
+    .period-summary-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .period-open-fields input,
+    .period-open-fields select {
+        font-size: 16px;
+    }
+
+    .period-status-action button {
+        width: 100%;
+        min-height: 44px;
+    }
+
+    .period-layout {
+        gap: 16px;
+    }
+}
+
+@media (max-width: 359px) {
+    .period-open-fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* END COOPERATIVE PERIODS RESPONSIVE REFINEMENT V1 */
+
+
+/* ==========================================================
+   COOPERATIVE RESPONSIVE NAVIGATION V2
+   ========================================================== */
+
+.dashboard-main,
+.dashboard-content {
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.period-open-form {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.period-open-form > *,
+.period-open-fields,
+.period-open-fields > * {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.period-open-fields input,
+.period-open-fields select,
+.period-open-fields button {
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+@media (max-width: 1199px) {
+
+    .dashboard-main {
+        width: 100%;
+        max-width: 100%;
+        margin-left: 0;
+        padding-left: 0;
+        min-width: 0;
+    }
+
+    .dashboard-content {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+    }
+
+    .sidebar {
+        box-sizing: border-box;
+    }
+
+    .topbar {
+        min-width: 0;
+        box-sizing: border-box;
+    }
+}
+
+@media (min-width: 701px) and (max-width: 1199px) {
+
+    .dashboard-content {
+        padding: 24px 24px 40px;
+    }
+
+    .topbar {
+        padding: 14px 24px;
+    }
+
+    .topbar h1 {
+        font-size: 19px;
+    }
+}
+
+@media (max-width: 700px) {
+
+    .period-open-form {
+        width: 100%;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+
+    .period-open-fields {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+    }
+}
+
+@media (max-width: 380px) {
+
+    .period-open-fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* END COOPERATIVE RESPONSIVE NAVIGATION V2 */

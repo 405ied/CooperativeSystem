@@ -1,7 +1,7 @@
 const mysql = require("mysql2/promise");
 const fs = require("fs");
 const path = require("path");
-require("dotenv").config();
+require("./environment");
 
 const sslEnabled = ["true", "1", "required"].includes(
     String(process.env.DB_SSL || "")

@@ -1,0 +1,189 @@
+﻿.reversal-decision-panel {
+    margin-top: 28px;
+    padding: 24px;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    background: #ffffff;
+}
+
+.reversal-decision-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+}
+
+.reversal-decision-heading h3 {
+    margin: 8px 0;
+    color: #254e36;
+}
+
+.reversal-decision-heading p {
+    color: #64748b;
+    line-height: 1.6;
+}
+
+.reversal-decision-role {
+    background: #e8f3ec;
+    color: #254e36;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.reversal-decision-warning {
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    color: #92400e;
+    padding: 18px;
+    margin: 18px 0;
+    border-radius: 8px;
+    line-height: 1.6;
+}
+
+.reversal-decision-warning p:last-child {
+    margin-bottom: 0;
+}
+
+.reversal-decision-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 20px 0;
+}
+
+.reversal-decision-option {
+    padding: 12px 20px;
+    border-radius: 8px;
+    background: white;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.reversal-decision-option.approve {
+    color: #166534;
+    border: 1px solid #86b99a;
+}
+
+.reversal-decision-option.reject {
+    color: #991b1b;
+    border: 1px solid #f0aaaa;
+}
+
+.reversal-decision-option.approve.selected,
+.reversal-decision-submit.approve {
+    background: #254e36;
+    color: white;
+}
+
+.reversal-decision-option.reject.selected,
+.reversal-decision-submit.reject {
+    background: #991b1b;
+    color: white;
+}
+
+.reversal-decision-form {
+    padding: 20px;
+    border: 1px solid #e2e8f0;
+    background: #f8fafc;
+    border-radius: 10px;
+}
+
+.reversal-decision-form > h4 {
+    margin: 0 0 20px;
+}
+
+.reversal-decision-form > label {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-weight: 600;
+    color: #334155;
+}
+
+.reversal-decision-form textarea {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    background: white;
+    font: inherit;
+    font-weight: 400;
+    resize: vertical;
+}
+
+.reversal-remarks-counter {
+    display: block;
+    margin: 8px 0 18px;
+    color: #64748b;
+}
+
+.reversal-decision-form .reversal-financial-confirmation {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 18px;
+    border: 1px solid #bbdfc7;
+    background: #f0fdf4;
+    border-radius: 8px;
+    color: #166534;
+    line-height: 1.7;
+    font-weight: 400;
+}
+
+.reversal-financial-confirmation input {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    margin-top: 4px;
+    accent-color: #254e36;
+}
+
+.reversal-decision-impact {
+    margin: 18px 0;
+    font-size: 13px;
+    color: #475569;
+    line-height: 1.6;
+}
+
+.reversal-decision-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.reversal-decision-submit {
+    border: none;
+    border-radius: 8px;
+    padding: 13px 20px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.reversal-decision-submit:disabled,
+.reversal-decision-option:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+    .reversal-decision-panel,
+    .reversal-decision-form {
+        padding: 14px;
+    }
+
+    .reversal-decision-options,
+    .reversal-decision-actions {
+        flex-direction: column;
+    }
+
+    .reversal-decision-options button,
+    .reversal-decision-actions button {
+        width: 100%;
+    }
+}

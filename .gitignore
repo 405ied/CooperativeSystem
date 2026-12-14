@@ -16,3 +16,36 @@
 !backend/sql/037_opening_debt_schedules.sql
 
 !backend/sql/038_external_opening_repayments.sql
+
+!backend/sql/042_treasury_management.sql
+
+/backend/.env.development
+/dev login.txt
+/Treasurer Cash Book.pdf
+/backend/backups/
+/backend/repair-dev-users.cjs
+/backups/development/
+
+!/backend/sql/043_treasury_reversal_requests.sql
+
+# Local regression runners and output
+/stage*.cjs
+/stage*.log
+
+# Local deployment settings and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+.vercel/
+*.pem
+*.pfx
+*.key
+
+# Versioned schema migrations only
+!/backend/sql/032_opening_development_levy_arrears.sql
+!/backend/sql/033_member_requests_and_retirement.sql
+!/backend/sql/034_opening_balance_adjustments.sql
+!/backend/sql/039_private_document_storage.sql
+!/backend/sql/040_additional_and_topups.sql
+!/backend/sql/041_external_business_guarantees.sql

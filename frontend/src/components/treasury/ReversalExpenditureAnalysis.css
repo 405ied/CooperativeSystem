@@ -1,0 +1,254 @@
+.rea-container {
+    display: grid;
+    gap: 22px;
+    min-width: 0;
+    margin-top: 18px;
+}
+
+.rea-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.rea-summary > div {
+    display: grid;
+    gap: 10px;
+    padding: 16px;
+    min-width: 0;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+}
+
+.rea-summary span {
+    font-size: 12px;
+    color: #64748b;
+    font-weight: 600;
+}
+
+.rea-summary strong {
+    font-size: clamp(17px, 2vw, 24px);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    color: #334155;
+}
+
+.rea-summary .rea-correction {
+    background: #fffbeb;
+    border-color: #fde68a;
+}
+
+.rea-summary .rea-correction strong {
+    color: #92400e;
+}
+
+.rea-summary .rea-net {
+    background: #f0fdf4;
+    border-color: #bbf7d0;
+}
+
+.rea-summary .rea-net strong {
+    color: #166534;
+}
+
+.rea-table-scroll {
+    overflow-x: auto;
+}
+
+.rea-table {
+    width: 100%;
+    min-width: 780px;
+    border-collapse: collapse;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+.rea-table th,
+.rea-table td {
+    padding: 14px 12px;
+    border-bottom: 1px solid #e2e8f0;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.rea-table th:first-child {
+    text-align: left;
+    white-space: normal;
+}
+
+.rea-table thead th {
+    background: #f8fafc;
+    color: #475569;
+}
+
+.rea-table tbody th {
+    font-weight: 500;
+    color: #334155;
+}
+
+.rea-table tfoot {
+    background: #f0fdf4;
+    color: #14532d;
+    font-weight: 700;
+}
+
+.rea-reversal,
+.rea-negative {
+    color: #92400e;
+}
+
+.rea-net-value,
+.rea-negative {
+    font-weight: 700;
+}
+
+.rea-chart-heading h4 {
+    margin: 0 0 8px;
+    font-size: 15px;
+    color: #14532d;
+}
+
+.rea-chart-heading p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #64748b;
+}
+
+.rea-chart {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.rea-category {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    min-width: 0;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+}
+
+.rea-category h5 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    color: #334155;
+}
+
+.rea-bar-row {
+    display: grid;
+    grid-template-columns: 62px minmax(0, 1fr) minmax(95px, auto);
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+}
+
+.rea-bar-label {
+    color: #64748b;
+}
+
+.rea-bar-row strong {
+    text-align: right;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+
+.rea-bar-track {
+    height: 12px;
+    background: #f1f5f9;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.rea-bar-fill {
+    height: 100%;
+    border-radius: 4px;
+}
+
+.rea-bar-fill.gross {
+    background: #64748b;
+}
+
+.rea-bar-fill.reversed {
+    background: #d97706;
+}
+
+.rea-bar-fill.net {
+    background: #15803d;
+}
+
+.rea-bar-fill.negative {
+    background: repeating-linear-gradient(
+        135deg,
+        #d97706,
+        #d97706 5px,
+        #fde68a 5px,
+        #fde68a 10px
+    );
+}
+
+.rea-notice,
+.rea-error,
+.rea-empty {
+    padding: 14px;
+    border-radius: 7px;
+    font-size: 12px;
+    line-height: 1.7;
+}
+
+.rea-notice {
+    background: #fffbeb;
+    border-left: 3px solid #d97706;
+    color: #92400e;
+}
+
+.rea-notice p {
+    margin: 5px 0 0;
+}
+
+.rea-error {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+}
+
+.rea-empty {
+    margin-top: 16px;
+    background: #f8fafc;
+    color: #64748b;
+}
+
+.rea-footnote {
+    margin: 0;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.analysis-panel.rea-full-width {
+    grid-column: 1 / -1;
+    min-width: 0;
+}
+
+@media (max-width: 1000px) {
+    .rea-chart {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 650px) {
+    .rea-summary {
+        grid-template-columns: 1fr;
+    }
+
+    .rea-category {
+        padding: 12px;
+    }
+
+    .rea-bar-row {
+        grid-template-columns: 52px minmax(0, 1fr) 90px;
+        gap: 6px;
+    }
+}

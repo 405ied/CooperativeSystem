@@ -1,5 +1,8 @@
 import { NavLink } from "react-router-dom";
 import {canViewMonthlyAccountBook} from "../utils/monthlyAccountBookAccess.mjs";
+import {
+    canViewTreasury
+} from "../utils/treasuryAccess.mjs";
 
 function Sidebar({ mobileOpen = false, onNavigate = () => {} }) {
     let user = {};
@@ -119,6 +122,17 @@ function Sidebar({ mobileOpen = false, onNavigate = () => {} }) {
                     <span>⚙</span>
                     Admin Security
                 </NavLink>}
+
+{canViewTreasury(user) && (
+    <NavLink
+        to="/treasury"
+        className={linkClass}
+        onClick={onNavigate}
+    >
+        <span aria-hidden="true">{"\u20A6"}</span>
+        Treasury Management
+    </NavLink>
+)}
 
             </nav>
 

@@ -1,9 +1,9 @@
 async function lockDepositPeriod(connection,paymentDate) {
     const [rows]=await connection.query(`SELECT period_id,status,DATE_FORMAT(end_date,'%Y-%m-%d') AS end_date,
         DATE_FORMAT(${periodDeadlineSql('end_date')},'%Y-%m-%d %H:%i:%s') AS allocation_deadline
-        FROM cooperative_periods WHERE ? BETWEEN start_date AND end_date LIMIT 1 FOR UPDATE`,[paymentDate]);
-    if(!rows.length||rows[0].status!=='open'){
-        const error=new Error('The deposit payment period must be open before confirmation or posting.');error.code='ALLOCATION_PERIOD_CLOSED';error.status=409;throw error;
+        FROM cooperative_periods WHERE ? BETWEEN start_date AND end_date FOR UPDATE`,[paymentDate]);
+    if(rows.length!==1||rows[0].status!=='open'){
+        const error=new Error(rows.length>1?'Multiple cooperative periods cover this payment date. Resolve the overlap before posting.':'The deposit payment period must be open before confirmation or posting.');error.code='ALLOCATION_PERIOD_CLOSED';error.status=409;throw error;
     }
     return rows[0];
 }

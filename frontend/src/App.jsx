@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import {
     BrowserRouter,
     Routes,
@@ -20,7 +21,6 @@ import InternalBusiness from "./pages/InternalBusiness";
 import InternalBusinessDetails from "./pages/InternalBusinessDetails";
 import ExternalBusiness from "./pages/ExternalBusiness";
 import ExternalBusinessDetails from "./pages/ExternalBusinessDetails";
-import Periods from "./pages/Periods";
 import Reports from "./pages/Reports";
 import MonthlyAccountBookPage from "./pages/MonthlyAccountBookPage";
 import MemberPortalLogin from "./pages/MemberPortalLogin";
@@ -38,6 +38,22 @@ import ResetPassword from "./pages/ResetPassword";
 import AdminSecurity from "./pages/AdminSecurity";
 import MemberRequests from "./pages/MemberRequests";
 import MemberPortalRequests from "./pages/MemberPortalRequests";
+
+import {
+    getStaffUser,
+    canViewTreasury
+} from "./utils/treasuryAccess.mjs";
+
+const Periods = lazy(() => import("./pages/Periods"));
+const Treasury = lazy(() => import("./pages/Treasury"));
+
+function DeferredPage({ children }) {
+    return (
+        <Suspense fallback={<p role="status">Loading page...</p>}>
+            {children}
+        </Suspense>
+    );
+}
 
 function ProtectedRoute({ children }) {
     const token = localStorage.getItem("token");
@@ -201,7 +217,7 @@ function App() {
 />
 <Route
     path="/periods"
-    element={<ProtectedRoute><Periods /></ProtectedRoute>}
+    element={<ProtectedRoute><DeferredPage><Periods /></DeferredPage></ProtectedRoute>}
 />
 <Route
     path="/reports"
@@ -210,6 +226,16 @@ function App() {
 <Route path="/monthly-account-book" element={<ProtectedRoute><MonthlyAccountBookPage /></ProtectedRoute>} />
 <Route path="/admin-security" element={<ProtectedRoute><AdminSecurity /></ProtectedRoute>} />
 <Route path="/member-requests" element={<ProtectedRoute><MemberRequests /></ProtectedRoute>} />
+<Route
+    path="/treasury"
+    element={
+        <ProtectedRoute>
+            {canViewTreasury(getStaffUser())
+                ? <DeferredPage><Treasury /></DeferredPage>
+                : <Navigate to="/dashboard" replace />}
+        </ProtectedRoute>
+    }
+/>
             </Routes>
         </BrowserRouter>
     );

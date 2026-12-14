@@ -1,0 +1,370 @@
+.financial-analysis {
+    display: grid;
+    gap: 20px;
+    color: #1e293b;
+}
+
+.analysis-heading h2 {
+    margin: 0 0 6px;
+    font-size: 23px;
+    color: #14532d;
+}
+
+.analysis-heading p,
+.analysis-panel > p {
+    margin: 0;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.analysis-filter {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 14px;
+}
+
+.analysis-filter label {
+    display: grid;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.analysis-filter input {
+    padding: 10px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    background: #fff;
+    color: #1e293b;
+}
+
+.analysis-primary-button {
+    border: 0;
+    border-radius: 7px;
+    padding: 11px 18px;
+    background: #166534;
+    color: #fff;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.analysis-primary-button:hover {
+    background: #14532d;
+}
+
+.analysis-primary-button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.analysis-shortcuts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.analysis-shortcuts button {
+    border: 1px solid #bbd7c5;
+    border-radius: 6px;
+    padding: 8px 12px;
+    background: #f0fdf4;
+    color: #166534;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.analysis-period {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 14px;
+}
+
+.analysis-reconciled,
+.analysis-not-reconciled {
+    padding: 7px 12px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.analysis-reconciled {
+    color: #166534;
+    background: #dcfce7;
+}
+
+.analysis-not-reconciled {
+    color: #991b1b;
+    background: #fee2e2;
+}
+
+.analysis-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.analysis-metric {
+    padding: 20px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #fff;
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+}
+
+.analysis-metric span {
+    color: #64748b;
+    font-size: 13px;
+}
+
+.analysis-metric strong {
+    font-size: clamp(17px, 2vw, 25px);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.analysis-metric.positive strong {
+    color: #166534;
+}
+
+.analysis-metric.expense strong {
+    color: #b91c1c;
+}
+
+.analysis-metric.closing {
+    background: #14532d;
+    border-color: #14532d;
+    color: #fff;
+}
+
+.analysis-metric.closing span {
+    color: #bbf7d0;
+}
+
+.analysis-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+}
+
+.analysis-panel {
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #fff;
+    padding: 20px;
+    min-width: 0;
+}
+
+.analysis-panel h3 {
+    font-size: 16px;
+    margin: 0 0 8px;
+    color: #1e293b;
+}
+
+.analysis-chart-scroll {
+    overflow-x: auto;
+    margin-top: 14px;
+}
+
+.analysis-trend-chart {
+    width: 100%;
+    min-width: 420px;
+    height: auto;
+    display: block;
+}
+
+.analysis-expenditure-list {
+    display: grid;
+    gap: 18px;
+    margin-top: 22px;
+}
+
+.analysis-expense-item {
+    display: grid;
+    gap: 7px;
+}
+
+.analysis-expense-label,
+.analysis-expense-caption {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.analysis-expense-label {
+    font-size: 13px;
+}
+
+.analysis-expense-label strong {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.analysis-expense-caption {
+    font-size: 11px;
+    color: #64748b;
+}
+
+.analysis-progress-track,
+.analysis-review-track {
+    height: 10px;
+    border-radius: 20px;
+    background: #e2e8f0;
+    overflow: hidden;
+}
+
+.analysis-progress-fill {
+    height: 100%;
+    background: #15803d;
+    border-radius: inherit;
+}
+
+.analysis-table-scroll {
+    overflow-x: auto;
+}
+
+.analysis-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 12px;
+    font-size: 12px;
+}
+
+.analysis-table th,
+.analysis-table td {
+    padding: 12px 8px;
+    border-bottom: 1px solid #e2e8f0;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.analysis-table th:first-child,
+.analysis-table td:first-child {
+    text-align: left;
+    white-space: normal;
+}
+
+.analysis-table th {
+    background: #f8fafc;
+    color: #475569;
+}
+
+.analysis-review-rate {
+    display: grid;
+    gap: 5px;
+    margin: 20px 0;
+}
+
+.analysis-review-rate strong {
+    font-size: 36px;
+    color: #166534;
+}
+
+.analysis-review-rate span {
+    font-size: 13px;
+    color: #64748b;
+}
+
+.analysis-review-track {
+    display: flex;
+    height: 15px;
+}
+
+.analysis-review-segment {
+    height: 100%;
+}
+
+.analysis-review-segment.reviewed,
+.analysis-review-dot.reviewed {
+    background: #16a34a;
+}
+
+.analysis-review-segment.pending,
+.analysis-review-dot.pending {
+    background: #eab308;
+}
+
+.analysis-review-segment.queried,
+.analysis-review-dot.queried {
+    background: #dc2626;
+}
+
+.analysis-review-segment.unclassified,
+.analysis-review-dot.unclassified {
+    background: #94a3b8;
+}
+
+.analysis-review-legend {
+    display: grid;
+    gap: 12px;
+    margin-top: 20px;
+}
+
+.analysis-review-legend > div {
+    display: grid;
+    grid-template-columns: 10px 1fr auto;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+}
+
+.analysis-review-dot {
+    height: 10px;
+    width: 10px;
+    border-radius: 50%;
+}
+
+.analysis-note {
+    background: #f8fafc;
+    border-left: 3px solid #64748b;
+    padding: 14px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #475569;
+}
+
+.analysis-error {
+    background: #fef2f2;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+    border-radius: 7px;
+    padding: 12px;
+}
+
+.analysis-empty {
+    color: #64748b;
+    padding: 18px 0;
+    font-size: 13px;
+}
+
+@media (max-width: 1100px) {
+    .analysis-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 750px) {
+    .analysis-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 450px) {
+    .analysis-metrics {
+        grid-template-columns: 1fr;
+    }
+
+    .analysis-filter label,
+    .analysis-primary-button {
+        width: 100%;
+    }
+
+    .analysis-panel {
+        padding: 14px;
+    }
+}

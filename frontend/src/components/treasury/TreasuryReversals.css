@@ -1,0 +1,180 @@
+﻿.reversal-workspace {
+    display: grid;
+    gap: 24px;
+    min-width: 0;
+}
+
+.reversal-workspace > section {
+    min-width: 0;
+}
+
+.reversal-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 20px;
+}
+
+.reversal-heading h3 {
+    margin: 8px 0;
+    color: #254e36;
+}
+
+.reversal-heading p {
+    color: #64748b;
+}
+
+.reversal-policy {
+    padding: 20px;
+    background: #f0fdf4;
+    border: 1px solid #bbdfc7;
+    border-left: 4px solid #166534;
+    border-radius: 10px;
+    color: #254e36;
+    margin-bottom: 24px;
+}
+
+.reversal-policy p {
+    margin: 10px 0;
+    line-height: 1.6;
+}
+
+.reversal-summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.reversal-metric {
+    padding: 22px;
+    border-radius: 12px;
+    border: 1px solid #dbe5df;
+    background: #f8faf9;
+    min-width: 0;
+}
+
+.reversal-metric span {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.reversal-metric h2 {
+    margin: 12px 0 0;
+    font-size: 32px;
+}
+
+.reversal-metric.total {
+    background: #f0f4f8;
+    color: #334155;
+}
+
+.reversal-metric.pending {
+    background: #fffbeb;
+    color: #92400e;
+    border-color: #fde68a;
+}
+
+.reversal-metric.approved {
+    background: #f0fdf4;
+    color: #166534;
+    border-color: #bbf7d0;
+}
+
+.reversal-metric.rejected {
+    background: #fef2f2;
+    color: #991b1b;
+    border-color: #fecaca;
+}
+
+.reversal-filter {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #334155;
+}
+
+.reversal-filter select {
+    padding: 11px 14px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: white;
+    font: inherit;
+    min-width: 180px;
+}
+
+.reversal-table {
+    min-width: 1000px;
+}
+
+.reversal-table td {
+    vertical-align: top;
+}
+
+.reversal-table td:first-child {
+    max-width: 220px;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+}
+
+.reversal-table td small {
+    display: block;
+    color: #64748b;
+    margin-top: 6px;
+}
+
+.reversal-amount {
+    white-space: nowrap;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.reversal-workspace .treasury-status.approved {
+    background: #dcfce7;
+    color: #166534;
+}
+
+.reversal-workspace .treasury-status.rejected {
+    background: #fee2e2;
+    color: #991b1b;
+}
+
+.reversal-pagination {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding-top: 20px;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.reversal-pagination > div {
+    display: flex;
+    gap: 10px;
+}
+
+@media (max-width: 1100px) {
+    .reversal-summary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 600px) {
+    .reversal-summary {
+        grid-template-columns: 1fr;
+    }
+
+    .reversal-filter,
+    .reversal-filter select {
+        width: 100%;
+    }
+
+    .reversal-heading > button {
+        width: 100%;
+    }
+}

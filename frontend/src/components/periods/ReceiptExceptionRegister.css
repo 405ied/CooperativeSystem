@@ -1,0 +1,120 @@
+.receipt-exception-register {
+    margin-top: 20px;
+    min-width: 0;
+}
+
+.receipt-exception-register .panel-header {
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.receipt-exception-toolbar {
+    display: flex;
+    align-items: end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin: 18px 0;
+}
+
+.receipt-exception-toolbar label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.receipt-exception-toolbar select {
+    min-width: 200px;
+    padding: 9px 12px;
+    border: 1px solid #d9e2dc;
+    border-radius: 7px;
+    background: white;
+    color: #25352c;
+}
+
+.receipt-exception-toolbar > span {
+    font-size: 12px;
+    color: #667069;
+}
+
+.receipt-exception-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid #e7ebe8;
+    border-radius: 9px;
+}
+
+.receipt-exception-table {
+    width: 100%;
+    min-width: 850px;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.receipt-exception-table th {
+    background: #f0f5f1;
+    color: #25352c;
+    text-align: left;
+    font-weight: 700;
+}
+
+.receipt-exception-table th,
+.receipt-exception-table td {
+    padding: 13px 12px;
+    border-bottom: 1px solid #e7ebe8;
+    vertical-align: middle;
+}
+
+.receipt-exception-table td small {
+    display: block;
+    margin-top: 5px;
+    color: #667069;
+}
+
+.receipt-exception-table .amount {
+    white-space: nowrap;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.receipt-exception-table .discrepancy {
+    color: #b91c1c;
+    font-weight: 700;
+}
+
+.receipt-exception-badge {
+    display: inline-block;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: #fff7ed;
+    color: #9a3412;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.receipt-exception-pagination {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 16px;
+    font-size: 12px;
+}
+
+.receipt-exception-pagination button {
+    padding: 8px 13px;
+    background: white;
+    border: 1px solid #d9e2dc;
+    border-radius: 6px;
+    color: #173e2b;
+    cursor: pointer;
+}
+
+.receipt-exception-pagination button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}

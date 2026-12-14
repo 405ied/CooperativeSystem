@@ -12,6 +12,16 @@ function getTransport() {
 }
 
 async function sendPasswordResetEmail({ to, name, resetUrl }) {
+    if (
+        process.env.COOPERATIVE_ENV === "development" ||
+        process.env.EMAIL_DISABLED === "true"
+    ) {
+        const error = new Error(
+            "Email delivery is disabled in this environment."
+        );
+        error.code = "EMAIL_DISABLED";
+        throw error;
+    }
     const brevoApiKey = String(process.env.BREVO_API_KEY || "").trim();
     if (brevoApiKey) {
         const senderEmail = String(process.env.BREVO_FROM_EMAIL || process.env.SMTP_USER || "").trim();

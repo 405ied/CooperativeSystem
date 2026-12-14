@@ -1,6 +1,6 @@
 const express=require('express'),pool=require('../db'),XLSX=require('xlsx'),PDFDocument=require('pdfkit');
 const {authenticateToken,requireRole}=require('../middleware/auth');
-const {getBook,freezeBook,COLUMNS,presentBook}=require('../services/monthlyAccountBook');
+const {getBook,COLUMNS,presentBook}=require('../services/monthlyAccountBook');
 const router=express.Router();
 router.use(authenticateToken,requireRole('Super Administrator','Financial Secretary','Manager','Accountant'));
 router.get('/ready',async(req,res)=>{try{
@@ -12,7 +12,7 @@ router.post('/:periodId/finalize',async(req,res)=>{
   const id=Number(req.params.periodId);if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({success:false,message:'Choose a valid period.'});
   await c.beginTransaction();const [[period]]=await c.query('SELECT status FROM cooperative_periods WHERE period_id=? FOR UPDATE',[id]);
   if(period?.status!=='closed'){const e=new Error('Close the period before issuing its final MAB.');e.status=409;throw e;}
-  const existing=await getBook(c,id);const book=existing.status==='final'?existing:await freezeBook(c,id,req.user.userId);
+  const book=await getBook(c,id);
   await c.commit();return res.json({success:true,book:presentBook(book)});
  }catch(e){await c.rollback();res.status(e.status||500).json({success:false,message:e.status?e.message:'Unable to finalize the monthly account book.'});}finally{c.release();}
 });

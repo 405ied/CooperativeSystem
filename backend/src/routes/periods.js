@@ -11,6 +11,9 @@ const {
 
 const router = express.Router();
 const {freezeBook}=require("../services/monthlyAccountBook");
+const { getTreasuryClosureReadiness } = require("../services/treasuryClosure");
+const { getReceiptAllocationReadiness } = require("../services/receiptAllocationReadiness");
+const { lockCustodyAccount } = require("../services/cashCustody");
 
 router.get(
     "/",
@@ -407,30 +410,25 @@ router.post(
                 0
             ) {
 
-                periodId =
-                    existingPeriodRows[0]
-                        .period_id;
+                const existingPeriod = existingPeriodRows[0];
 
+                // Prevent ordinary opening from reopening a closed period
+                // The existing period row is already locked FOR UPDATE.
+                if (existingPeriod.status !== "open") {
+                    await connection.rollback();
 
-                await connection.query(
-                    `
-                    UPDATE cooperative_periods
+                    return res.status(409).json({
+                        success: false,
+                        code: "PERIOD_REOPEN_REQUIRED",
+                        message:
+                            "This accounting period is closed. Use the authorized period reopening process.",
+                        periodId: existingPeriod.period_id
+                    });
+                }
 
-                    SET
-                        period_name = ?,
-                        start_date = ?,
-                        end_date = ?,
-                        status = 'open'
-
-                    WHERE period_id = ?
-                    `,
-                    [
-                        periodName,
-                        startDate,
-                        endDate,
-                        periodId
-                    ]
-                );
+                // Preserve existing period metadata and status.
+                // Continue only with the existing missing-levy workflow.
+                periodId = existingPeriod.period_id;
 
             } else {
 
@@ -854,6 +852,10 @@ router.post(
 
         try {
 
+            await connection.query(
+                "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+            );
+
             await connection.beginTransaction();
 
             const periodId =
@@ -1034,6 +1036,48 @@ router.post(
             |--------------------------------------------------------------------------
             */
 
+            // Receipt allocation closure enforcement
+            // The cooperative period row is already locked.
+            const receiptAllocationReadiness =
+                await getReceiptAllocationReadiness(
+                    connection,
+                    period
+                );
+
+            if (receiptAllocationReadiness.ready !== true) {
+                await connection.rollback();
+
+                return res.status(409).json({
+                    success: false,
+                    code: "RECEIPT_ALLOCATION_CLOSURE_BLOCKED",
+                    message:
+                        "The cooperative period contains unresolved receipt allocation differences.",
+                    receiptAllocationReadiness
+                });
+            }
+
+            // Treasury period closure enforcement
+            // The cooperative period row is already locked.
+            await lockCustodyAccount(connection, "TREASURY");
+
+            const treasuryReadiness =
+                await getTreasuryClosureReadiness(
+                    connection,
+                    period
+                );
+
+            if (treasuryReadiness.ready !== true) {
+                await connection.rollback();
+
+                return res.status(409).json({
+                    success: false,
+                    code: "PERIOD_CLOSURE_BLOCKED",
+                    message:
+                        "The cooperative period does not satisfy Treasury closure requirements.",
+                    treasuryReadiness
+                });
+            }
+
             await connection.query(
                 `
                 UPDATE cooperative_periods
@@ -1106,17 +1150,19 @@ router.post(
 
             await connection.rollback();
 
-            console.error(
-                "Close cooperative period error:",
-                error
-            );
+            if (error.code === 'ER_LOCK_WAIT_TIMEOUT' || error.code === 'ER_LOCK_DEADLOCK') {
+                return res.status(409).json({
+                    success: false,
+                    code: 'PERIOD_CLOSE_CONFLICT',
+                    message: 'Another transaction interrupted closing. Refresh the period status and try again.'
+                });
+            }
 
-            return res.status(error.status || 500).json({
+            const clientError = Number.isInteger(error.status) && error.status >= 400 && error.status < 500;
+            if (!clientError) console.error('Close cooperative period error', error.code, error.errno);
+            return res.status(clientError ? error.status : 500).json({
                 success: false,
-
-                message:
-                    error.message ||
-                    "Unable to close cooperative period."
+                message: clientError && error.message ? error.message : 'Unable to close cooperative period.'
             });
 
         } finally {
@@ -1328,17 +1374,18 @@ await connection.query(
 
             await connection.rollback();
 
-            console.error(
-                "Reopen cooperative period error:",
-                error
-            );
+            if (error.code === 'ER_LOCK_WAIT_TIMEOUT' || error.code === 'ER_LOCK_DEADLOCK') {
+                return res.status(409).json({
+                    success: false,
+                    code: 'PERIOD_REOPEN_CONFLICT',
+                    message: 'Another transaction interrupted reopening. Refresh the period status and try again.'
+                });
+            }
 
+            console.error('Reopen cooperative period error', error.code, error.errno);
             return res.status(500).json({
                 success: false,
-
-                message:
-                    error.message ||
-                    "Unable to reopen cooperative period."
+                message: 'Unable to reopen cooperative period.'
             });
 
         } finally {
@@ -1928,39 +1975,67 @@ router.get(
 
             const unpostedDeposits = await pendingPeriodDeposits(connection,period.start_date,period.end_date);
 
+            const receiptAllocationReadiness =
+                await getReceiptAllocationReadiness(
+                    connection,
+                    period
+                );
+
+            const treasuryReadiness =
+                await getTreasuryClosureReadiness(
+                    connection,
+                    period
+                );
+
+            const structuredBlockers = [];
+
+            if (unpostedDeposits.count > 0) {
+                structuredBlockers.push({
+                    code: "UNPOSTED_DEPOSITS",
+                    source: "collections",
+                    count: unpostedDeposits.count,
+                    amount: unpostedDeposits.amount,
+                    message:
+                        `${unpostedDeposits.count} confirmed deposit(s), totalling NGN ${unpostedDeposits.amount.toFixed(2)}, have not been posted.`
+                });
+            }
+
+            if (receipts.pendingCount > 0) {
+                structuredBlockers.push({
+                    code: "PENDING_RECEIPTS",
+                    source: "collections",
+                    count: receipts.pendingCount,
+                    message:
+                        `${receipts.pendingCount} receipt(s) are still pending or confirmed.`
+                });
+            }
+
+            structuredBlockers.push(
+                ...receiptAllocationReadiness.blockers.map(
+                    blocker => ({
+                        ...blocker,
+                        source: "receipt_allocation"
+                    })
+                ),
+                ...treasuryReadiness.blockers.map(
+                    blocker => ({
+                        ...blocker,
+                        source: "treasury"
+                    })
+                )
+            );
+
             const closeReady =
-                unpostedDeposits.count === 0 && receipts.pendingCount === 0 &&
-                Math.abs(
-                    allocationDifference
-                ) <= 0.009;
+                unpostedDeposits.count === 0 &&
+                receipts.pendingCount === 0 &&
+                receiptAllocationReadiness.ready === true &&
+                treasuryReadiness.ready === true &&
+                structuredBlockers.length === 0;
 
-
-            const closeBlockers = [];
-            if (unpostedDeposits.count) closeBlockers.push(`${unpostedDeposits.count} confirmed deposit(s), totalling NGN ${unpostedDeposits.amount.toFixed(2)}, have not been posted.`);
-
-
-            if (
-                receipts.pendingCount > 0
-            ) {
-
-                closeBlockers.push(
-                    `${receipts.pendingCount} receipt(s) are still pending or confirmed.`
+            const closeBlockers =
+                structuredBlockers.map(
+                    blocker => blocker.message
                 );
-            }
-
-
-            if (
-                Math.abs(
-                    allocationDifference
-                ) > 0.009
-            ) {
-
-                closeBlockers.push(
-                    `Receipt/allocation difference of NGN ${allocationDifference.toFixed(
-                        2
-                    )} must be resolved.`
-                );
-            }
 
 
             /*
@@ -2117,10 +2192,7 @@ router.get(
                         difference:
                             allocationDifference,
 
-                        balanced:
-                            Math.abs(
-                                allocationDifference
-                            ) <= 0.009
+                        balanced: receiptAllocationReadiness.ready === true
                     },
 
 
@@ -2129,8 +2201,10 @@ router.get(
                         ready:
                             closeReady,
 
-                        blockers:
-                            closeBlockers
+                        blockers: closeBlockers,
+                        structuredBlockers,
+                        receiptAllocation: receiptAllocationReadiness,
+                        treasury: treasuryReadiness
                     }
                 }
             });

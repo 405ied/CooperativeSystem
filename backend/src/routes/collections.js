@@ -86,6 +86,49 @@ const postMemberPayment = async (req, res, execution = {}) => {
                 });
             }
 
+            // Lock all matches before creating obligations, journals or receipts.
+            const [periodRows] = await connection.query(`
+                SELECT period_id, period_year, period_month, period_name,
+                       DATE_FORMAT(start_date,'%Y-%m-%d') AS start_date,
+                       DATE_FORMAT(end_date,'%Y-%m-%d') AS end_date, status
+                FROM cooperative_periods
+                WHERE ? BETWEEN start_date AND end_date
+                FOR UPDATE
+            `, [paymentDate]);
+            if (periodRows.length !== 1) {
+                await connection.rollback();
+                return res.status(409).json({
+                    success: false, code: 'RECEIPT_PERIOD_INVALID',
+                    message: 'The payment date must match exactly one cooperative period.'
+                });
+            }
+            const cooperativePeriod = periodRows[0];
+            if (
+                cooperativePeriod.status !==
+                "open"
+            ) {
+            
+                await connection.rollback();
+            
+                return res.status(409).json({
+                    success: false,
+            
+                    message:
+                        `The ${cooperativePeriod.period_name} cooperative period is closed. Reopen the period before posting transactions dated within it.`,
+            
+                    cooperativePeriod: {
+                        periodId:
+                            cooperativePeriod.period_id,
+            
+                        periodName:
+                            cooperativePeriod.period_name,
+            
+                        status:
+                            cooperativePeriod.status
+                    }
+                });
+            }
+
             /*
             |--------------------------------------------------------------------------
             | MONEY HELPERS
@@ -828,79 +871,6 @@ const postMemberPayment = async (req, res, execution = {}) => {
             | the fee does not accrue.
             |
             */
-
-            const [periodRows] =
-                await connection.query(
-                    `
-                    SELECT
-                        period_id,
-                        period_year,
-                        period_month,
-                        period_name,
-
-                    DATE_FORMAT(
-                        start_date,
-                        '%Y-%m-%d'
-                    ) AS start_date,
-
-                    DATE_FORMAT(
-                        end_date,
-                        '%Y-%m-%d'
-                    ) AS end_date,
-
-                    status
-                    FROM cooperative_periods
-                    WHERE ? BETWEEN start_date AND end_date
-                    LIMIT 1
-                    `,
-                    [paymentDate]
-                );
-
-            if (
-                periodRows.length === 0
-            ) {
-                throw new Error(
-                    `No cooperative period is configured for payment date ${paymentDate}.`
-                );
-            }
-
-            const cooperativePeriod =
-                periodRows[0];
-            
-                /*
-|--------------------------------------------------------------------------
-| COOPERATIVE PERIOD POSTING LOCK
-|--------------------------------------------------------------------------
-|
-| A receipt may only be posted into an OPEN cooperative period.
-|
-*/
-
-if (
-    cooperativePeriod.status !==
-    "open"
-) {
-
-    await connection.rollback();
-
-    return res.status(409).json({
-        success: false,
-
-        message:
-            `The ${cooperativePeriod.period_name} cooperative period is closed. Reopen the period before posting transactions dated within it.`,
-
-        cooperativePeriod: {
-            periodId:
-                cooperativePeriod.period_id,
-
-            periodName:
-                cooperativePeriod.period_name,
-
-            status:
-                cooperativePeriod.status
-        }
-    });
-}
 
             // Opening arrears are collected before this period's levies. The
             // opening balance stores the historical total; repayments keep
@@ -3776,16 +3746,24 @@ router.post("/scheduled-payments/restore-october-levies", authenticateToken,
         const connection = await pool.getConnection();
         try {
             await connection.beginTransaction();
-            const [[period]] = await connection.query(`
-                SELECT period_id FROM cooperative_periods
+            const [targets] = await connection.query(`
+                SELECT period_id, status, DATE_FORMAT(NOW(),'%Y-%m-%d %H:%i:%s') AS posting_time
+                FROM cooperative_periods
                 WHERE period_year = 2026 AND period_month = 10
-                LIMIT 1 FOR UPDATE
+                FOR UPDATE
             `);
-            if (!period) {
+            if (!targets.length) {
                 await connection.rollback();
                 return res.status(404).json({ success: false, message: "The October 2026 cooperative period was not found." });
             }
 
+            if (targets.length !== 1 || targets[0].status !== 'open') {
+                await connection.rollback();
+                return res.status(409).json({success:false, code:'LEVY_PERIOD_CLOSED',
+                    message:'October levy restoration requires one open October 2026 period.'});
+            }
+            const postingDate = targets[0].posting_time.slice(0,10);
+            await lockDepositPeriod(connection, postingDate);
             const [glRows] = await connection.query(`
                 SELECT account_code, account_id
                 FROM chart_of_accounts
@@ -3830,8 +3808,8 @@ router.post("/scheduled-payments/restore-october-levies", authenticateToken,
                 const [journalResult] = await connection.query(`
                     INSERT INTO journal_entries
                         (entry_date, reference_no, source_type, source_id, description, status, created_by)
-                    VALUES (CURDATE(), ?, 'development_levy_reallocation', ?, ?, 'draft', ?)
-                `, [reference, levy.levy_id, `October 2026 Development Levy reclassified to member Ordinary Savings`, req.user.userId]);
+                    VALUES (?, ?, 'development_levy_reallocation', ?, ?, 'draft', ?)
+                `, [postingDate, reference, levy.levy_id, `October 2026 Development Levy reclassified to member Ordinary Savings`, req.user.userId]);
                 const journalId = journalResult.insertId;
                 await connection.query(`
                     INSERT INTO journal_line_items
@@ -3839,7 +3817,7 @@ router.post("/scheduled-payments/restore-october-levies", authenticateToken,
                     VALUES (?, ?, ?, ?, ?, 0.00), (?, ?, ?, ?, 0.00, ?)
                 `, [journalId, gl["1130"], member.member_id, `Restore October Development Levy receivable for member #${member.member_id}`, paid,
                     journalId, gl["2010"], member.member_id, `Reclass October Development Levy to Ordinary Savings for member #${member.member_id}`, paid]);
-                await postLedgerEntries(connection, [{accountId: accountRows[0].member_account_id, direction: "credit", amount: paid, reference, sourceType: "development_levy_reallocation", sourceId: journalId, narration: "October 2026 Development Levy reclassified to Ordinary Savings"}]);
+                await postLedgerEntries(connection, [{accountId: accountRows[0].member_account_id, transactionDate: targets[0].posting_time, valueDate: postingDate, direction: "credit", amount: paid, reference, sourceType: "development_levy_reallocation", sourceId: journalId, narration: "October 2026 Development Levy reclassified to Ordinary Savings"}]);
                 await connection.query(`CALL sp_post_journal(?, ?)`, [journalId, req.user.userId]);
                 await connection.query(`
                     UPDATE member_monthly_levies
@@ -4095,6 +4073,22 @@ const reverseReceipt = async (req, res, execution = {}) => {
             |--------------------------------------------------------------------------
             */
 
+            // Use the same database date for the period lock and journal, even across midnight.
+            const [[{ postingDate }]] = await connection.query(
+                "SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS postingDate"
+            );
+            const [postingPeriods] = await connection.query(
+                "SELECT period_id, status FROM cooperative_periods WHERE ? BETWEEN start_date AND end_date FOR UPDATE",
+                [postingDate]
+            );
+            if (postingPeriods.length !== 1 || postingPeriods[0].status !== 'open') {
+                await connection.rollback();
+                return res.status(409).json({
+                    success: false, code: 'RECEIPT_REVERSAL_PERIOD_INVALID',
+                    message: 'The reversal date must fall within exactly one open cooperative period.'
+                });
+            }
+
             const reversalReference =
                 `REV-${receipt.receipt_no}-${Date.now()}`;
 
@@ -4115,7 +4109,7 @@ const reverseReceipt = async (req, res, execution = {}) => {
                     )
                     VALUES
                     (
-                        CURDATE(),
+                        ?,
                         ?,
                         'receipt_reversal',
                         ?,
@@ -4126,6 +4120,7 @@ const reverseReceipt = async (req, res, execution = {}) => {
                     )
                     `,
                     [
+                        postingDate,
                         reversalReference,
                         receipt.receipt_id,
                         `Reversal of receipt ${receipt.receipt_no}: ${String(reason).trim()}`,

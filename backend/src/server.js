@@ -1,4 +1,4 @@
-require("dotenv").config();
+const { isDevelopment } = require("./environment");
 
 const express = require("express");
 const cors = require("cors");
@@ -71,6 +71,7 @@ const openingBalanceRoutes = require("./routes/openingBalances");
 const passwordRecoveryRoutes = require("./routes/passwordRecovery");
 const adminSecurityRoutes = require("./routes/adminSecurity");
 const memberRequestRoutes = require("./routes/memberRequests");
+const treasuryRoutes = require("./routes/treasury");
 
 app.get("/", (req, res) => {
     res.json({
@@ -120,6 +121,7 @@ app.use("/api/opening-balances", openingBalanceRoutes);
 app.use("/api/password-recovery", passwordRecoveryRoutes);
 app.use("/api/admin-security", adminSecurityRoutes);
 app.use("/api/member-requests", memberRequestRoutes);
+app.use("/api/treasury", treasuryRoutes);
 
 const frontendDist = path.resolve(__dirname, "../../frontend/dist");
 if (fs.existsSync(frontendDist)) {
@@ -133,7 +135,7 @@ if (fs.existsSync(frontendDist)) {
 const PORT = process.env.PORT || 5000;
 
 if (require.main === module) {
-    app.listen(PORT, () => {
+    app.listen(PORT, isDevelopment ? "127.0.0.1" : undefined, () => {
         console.log(`Cooperative API running at http://localhost:${PORT}`);
     });
 }

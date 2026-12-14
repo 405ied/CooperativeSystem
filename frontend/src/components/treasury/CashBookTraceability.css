@@ -1,0 +1,109 @@
+/* Cash Book accounting traceability */
+
+.cashbook-traceability {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 10px;
+    min-width: 0;
+}
+
+.cashbook-accounting-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 9px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.4;
+    background: #f1f5f9;
+    color: #475569;
+}
+
+.cashbook-accounting-badge.reversed {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+.cashbook-accounting-badge.reversal_entry {
+    background: #ede9fe;
+    color: #6d28d9;
+}
+
+.cashbook-accounting-badge.unverified_link,
+.cashbook-accounting-badge.unknown {
+    background: #fee2e2;
+    color: #991b1b;
+}
+
+.cashbook-subsequent-notice {
+    padding: 8px;
+    background: #fffbeb;
+    border-left: 3px solid #d97706;
+    border-radius: 4px;
+    color: #92400e;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    white-space: normal;
+}
+
+.cashbook-link-warning {
+    color: #991b1b;
+    background: #fef2f2;
+    padding: 8px;
+    border-radius: 4px;
+    font-size: 0.75rem;
+}
+
+.cashbook-audit-details {
+    width: 100%;
+    max-width: 360px;
+    font-size: 0.78rem;
+}
+
+.cashbook-audit-details summary {
+    cursor: pointer;
+    color: #166534;
+    font-weight: 600;
+    padding: 4px 0;
+}
+
+.cashbook-audit-details summary:focus-visible {
+    outline: 2px solid #166534;
+    outline-offset: 3px;
+}
+
+.cashbook-audit-grid {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    margin: 8px 0 0;
+    border: 1px solid #dce5df;
+    border-radius: 6px;
+    background: #f8faf9;
+    white-space: normal;
+}
+
+.cashbook-audit-field {
+    min-width: 0;
+}
+
+.cashbook-audit-field dt {
+    color: #64748b;
+    font-size: 0.72rem;
+    margin-bottom: 3px;
+}
+
+.cashbook-audit-field dd {
+    color: #1e293b;
+    margin: 0;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+    .cashbook-audit-details {
+        max-width: 260px;
+    }
+}
