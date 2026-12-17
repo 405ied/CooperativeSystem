@@ -341,7 +341,8 @@ router.get(
                     COALESCE(SUM(GREATEST(mob.normal_loan_outstanding - COALESCE(repayments.normal_loan, 0), 0)), 0) AS normal_loan,
                     COALESCE(SUM(GREATEST(mob.compassion_loan_outstanding - COALESCE(repayments.compassion_loan, 0), 0)), 0) AS compassion_loan,
                     COALESCE(SUM(GREATEST(mob.internal_business_outstanding - COALESCE(repayments.internal_business, 0), 0)), 0) AS internal_business,
-                    COALESCE(SUM(GREATEST(mob.external_business_outstanding-COALESCE(repayments.external_business,0),0) + mob.other_member_liability), 0) AS other_liabilities
+                    COALESCE(SUM(GREATEST(mob.external_business_outstanding-COALESCE(repayments.external_business,0),0)), 0) AS external_business,
+                    COALESCE(SUM(mob.other_member_liability), 0) AS other_liabilities
                 FROM member_opening_balances mob
                 LEFT JOIN (
                     SELECT member_id,
@@ -362,7 +363,8 @@ router.get(
                     SELECT COALESCE(SUM(normal_loan_outstanding), 0) AS normal_loan,
                            COALESCE(SUM(compassion_loan_outstanding), 0) AS compassion_loan,
                            COALESCE(SUM(internal_business_outstanding), 0) AS internal_business,
-                           COALESCE(SUM(external_business_outstanding + other_member_liability), 0) AS other_liabilities
+                           COALESCE(SUM(external_business_outstanding), 0) AS external_business,
+                           COALESCE(SUM(other_member_liability), 0) AS other_liabilities
                     FROM member_opening_balances
                     WHERE status IN ('draft', 'posted') AND effective_date <= CURRENT_DATE
                 `);
@@ -413,7 +415,11 @@ router.get(
                                 bi.amount_paid
                             ),
                             0
-                        ) AS outstanding
+                        ) AS outstanding,
+                        (SELECT COALESCE(SUM(GREATEST(ext.selling_price - ext.total_paid, 0)), 0)
+                         FROM business_transactions ext
+                         WHERE ext.business_type = 'external'
+                           AND ext.status IN ('active', 'defaulted')) AS external_customers
 
                     FROM business_transactions bt
 
@@ -452,6 +458,9 @@ router.get(
 
             const internalBusinessOutstanding = Number(businessRows[0]?.outstanding || 0)
                 + openingInternalBusinessOutstanding;
+            const externalMemberOpening = Number(openingLiabilities.external_business || 0);
+            const externalCustomers = Number(businessRows[0].external_customers);
+            const externalBusinessOutstanding = Number((externalMemberOpening + externalCustomers).toFixed(2));
 
 
             /*
@@ -998,6 +1007,7 @@ router.get(
                         normalLoanOutstanding +
                         compassionLoanOutstanding +
                         internalBusinessOutstanding +
+                        externalBusinessOutstanding +
                         otherMemberLiabilities +
                         developmentLevy.outstanding
                     ).toFixed(2)
@@ -1104,6 +1114,9 @@ router.get(
                         internalBusiness:
                             internalBusinessOutstanding,
 
+                        externalBusiness: externalBusinessOutstanding,
+                        externalMemberOpening,
+                        externalCustomers,
                         otherMemberLiabilities,
 
                     developmentLevyPosition: {

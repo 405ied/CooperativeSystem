@@ -1,0 +1,253 @@
+-- AL-003D.3B.2A Opening Balance Integration Fixture
+-- Source: accepted development schema backup.
+-- Schema definitions only; no existing member records.
+-- Intended exclusively for coop_opening_test_sandbox.
+
+CREATE TABLE `branches` (
+  `branch_id` int NOT NULL AUTO_INCREMENT,
+  `branch_code` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `branch_name` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `address` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `phone` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT '1',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`branch_id`),
+  UNIQUE KEY `branch_code` (`branch_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `nis_ranks` (
+  `rank_id` int NOT NULL AUTO_INCREMENT,
+  `rank_code` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `rank_name` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `minimum_salary` decimal(18,2) NOT NULL,
+  `maximum_salary` decimal(18,2) NOT NULL,
+  `eligibility_salary` decimal(18,2) NOT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT '1',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`rank_id`),
+  UNIQUE KEY `rank_code` (`rank_code`),
+  CONSTRAINT `chk_nis_rank_salary` CHECK (((`minimum_salary` > 0) and (`maximum_salary` >= `minimum_salary`) and (`eligibility_salary` >= `minimum_salary`) and (`eligibility_salary` <= `maximum_salary`)))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `members` (
+  `member_id` bigint NOT NULL AUTO_INCREMENT,
+  `branch_id` int DEFAULT NULL,
+  `membership_no` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `is_special_member` tinyint(1) NOT NULL DEFAULT '0',
+  `service_number` varchar(40) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `first_name` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `middle_name` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `last_name` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `phone` varchar(25) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `email` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `gender` enum('male','female','other','prefer_not_to_say') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `date_of_birth` date DEFAULT NULL,
+  `first_appointment_date` date DEFAULT NULL,
+  `address` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `command_name` varchar(150) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `occupation` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `employer` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `joined_date` date NOT NULL,
+  `status` enum('pending','active','suspended','withdrawn','deceased') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending',
+  `exit_date` date DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `rank_id` int DEFAULT NULL,
+  `actual_monthly_salary` decimal(18,2) DEFAULT NULL,
+  `next_of_kin_name` varchar(150) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `next_of_kin_relationship` varchar(80) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `next_of_kin_phone` varchar(25) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `next_of_kin_email` varchar(120) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `next_of_kin_address` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `profile_photo_file_name` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `profile_photo_storage_key` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `profile_photo_mime_type` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `profile_photo_data` mediumblob,
+  `profile_photo_updated_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`member_id`),
+  UNIQUE KEY `membership_no` (`membership_no`),
+  UNIQUE KEY `phone` (`phone`),
+  UNIQUE KEY `email` (`email`),
+  UNIQUE KEY `uq_members_service_number` (`service_number`),
+  KEY `fk_members_branch` (`branch_id`),
+  KEY `idx_members_name` (`last_name`,`first_name`),
+  KEY `idx_members_status` (`status`),
+  KEY `fk_member_nis_rank` (`rank_id`),
+  CONSTRAINT `fk_member_nis_rank` FOREIGN KEY (`rank_id`) REFERENCES `nis_ranks` (`rank_id`),
+  CONSTRAINT `fk_members_branch` FOREIGN KEY (`branch_id`) REFERENCES `branches` (`branch_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `users` (
+  `user_id` bigint NOT NULL AUTO_INCREMENT,
+  `branch_id` int DEFAULT NULL,
+  `username` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `email` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `password_hash` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `must_change_password` tinyint(1) NOT NULL DEFAULT '1',
+  `password_changed_at` datetime DEFAULT NULL,
+  `full_name` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `office_title` varchar(80) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` enum('active','locked','disabled') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'active',
+  `last_login_at` datetime DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `session_version` int unsigned NOT NULL DEFAULT '0',
+  PRIMARY KEY (`user_id`),
+  UNIQUE KEY `username` (`username`),
+  UNIQUE KEY `email` (`email`),
+  KEY `fk_user_branch` (`branch_id`),
+  CONSTRAINT `fk_user_branch` FOREIGN KEY (`branch_id`) REFERENCES `branches` (`branch_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `member_account_types` (
+  `account_type_id` int NOT NULL AUTO_INCREMENT,
+  `code` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `name` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `category` enum('savings','share_capital','target_savings','financing','receivable','other') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `allows_debit_balance` tinyint(1) NOT NULL DEFAULT '0',
+  `is_active` tinyint(1) NOT NULL DEFAULT '1',
+  PRIMARY KEY (`account_type_id`),
+  UNIQUE KEY `code` (`code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `member_accounts` (
+  `member_account_id` bigint NOT NULL AUTO_INCREMENT,
+  `member_id` bigint NOT NULL,
+  `account_type_id` int NOT NULL,
+  `account_no` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `opened_date` date NOT NULL,
+  `closed_date` date DEFAULT NULL,
+  `status` enum('active','frozen','closed') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'active',
+  PRIMARY KEY (`member_account_id`),
+  UNIQUE KEY `account_no` (`account_no`),
+  UNIQUE KEY `uq_member_account_type` (`member_id`,`account_type_id`),
+  KEY `fk_member_account_type` (`account_type_id`),
+  KEY `idx_member_accounts_member` (`member_id`),
+  CONSTRAINT `fk_member_account_member` FOREIGN KEY (`member_id`) REFERENCES `members` (`member_id`),
+  CONSTRAINT `fk_member_account_type` FOREIGN KEY (`account_type_id`) REFERENCES `member_account_types` (`account_type_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `member_ledger_entries` (
+  `member_ledger_id` bigint NOT NULL AUTO_INCREMENT,
+  `member_account_id` bigint NOT NULL,
+  `transaction_date` datetime NOT NULL,
+  `value_date` date NOT NULL,
+  `direction` enum('debit','credit') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `amount` decimal(18,2) NOT NULL,
+  `reference_no` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source_type` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source_id` bigint DEFAULT NULL,
+  `narration` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`member_ledger_id`),
+  KEY `idx_member_ledger_account_date` (`member_account_id`,`value_date`),
+  KEY `idx_member_ledger_reference` (`reference_no`),
+  CONSTRAINT `fk_member_ledger_account` FOREIGN KEY (`member_account_id`) REFERENCES `member_accounts` (`member_account_id`),
+  CONSTRAINT `chk_member_ledger_amount` CHECK ((`amount` > 0))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `audit_logs` (
+  `audit_id` bigint NOT NULL AUTO_INCREMENT,
+  `user_id` bigint DEFAULT NULL,
+  `action` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `entity_type` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `entity_id` bigint DEFAULT NULL,
+  `before_data` json DEFAULT NULL,
+  `after_data` json DEFAULT NULL,
+  `ip_address` varchar(45) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `user_agent` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`audit_id`),
+  KEY `fk_audit_user` (`user_id`),
+  KEY `idx_audit_entity` (`entity_type`,`entity_id`),
+  KEY `idx_audit_created` (`created_at`),
+  CONSTRAINT `fk_audit_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `cooperative_periods` (
+  `period_id` int NOT NULL AUTO_INCREMENT,
+  `period_year` smallint NOT NULL,
+  `period_month` tinyint NOT NULL,
+  `period_name` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `start_date` date NOT NULL,
+  `end_date` date NOT NULL,
+  `status` enum('open','closed') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'open',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`period_id`),
+  UNIQUE KEY `uq_cooperative_period` (`period_year`,`period_month`),
+  UNIQUE KEY `uq_cooperative_period_dates` (`start_date`,`end_date`),
+  CONSTRAINT `chk_cooperative_period_dates` CHECK ((`end_date` >= `start_date`)),
+  CONSTRAINT `chk_cooperative_period_month` CHECK ((`period_month` between 1 and 12))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `member_opening_balances` (
+  `opening_balance_id` bigint NOT NULL AUTO_INCREMENT,
+  `member_id` bigint NOT NULL,
+  `effective_date` date NOT NULL,
+  `ordinary_savings` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `target_savings` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `share_capital` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `normal_loan_outstanding` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `compassion_loan_outstanding` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `internal_business_outstanding` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `external_business_outstanding` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `other_member_asset` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `development_levy_arrears` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `other_member_liability` decimal(18,2) NOT NULL DEFAULT '0.00',
+  `source_reference` varchar(120) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `notes` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` enum('draft','posted','reversed') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'draft',
+  `created_by` bigint NOT NULL,
+  `updated_by` bigint NOT NULL,
+  `posted_by` bigint DEFAULT NULL,
+  `posted_at` datetime DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`opening_balance_id`),
+  UNIQUE KEY `uq_member_opening_balance` (`member_id`),
+  KEY `fk_opening_balance_created_by` (`created_by`),
+  KEY `fk_opening_balance_updated_by` (`updated_by`),
+  KEY `fk_opening_balance_posted_by` (`posted_by`),
+  CONSTRAINT `fk_opening_balance_created_by` FOREIGN KEY (`created_by`) REFERENCES `users` (`user_id`),
+  CONSTRAINT `fk_opening_balance_member` FOREIGN KEY (`member_id`) REFERENCES `members` (`member_id`),
+  CONSTRAINT `fk_opening_balance_posted_by` FOREIGN KEY (`posted_by`) REFERENCES `users` (`user_id`),
+  CONSTRAINT `fk_opening_balance_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `users` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `opening_debt_schedules` (
+  `schedule_id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `opening_balance_id` bigint NOT NULL,
+  `member_id` bigint NOT NULL,
+  `liability_type` enum('normal_loan','compassion_loan','internal_business','external_business') NOT NULL,
+  `principal_at_start` decimal(15,2) NOT NULL,
+  `repaid_at_start` decimal(15,2) NOT NULL,
+  `remaining_months` int NOT NULL,
+  `version` int NOT NULL DEFAULT '1',
+  `first_period_id` bigint NOT NULL,
+  `created_by` bigint NOT NULL,
+  `updated_by` bigint NOT NULL,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`schedule_id`),
+  UNIQUE KEY `uq_opening_debt_schedule` (`opening_balance_id`,`liability_type`),
+  KEY `ix_debt_schedule_member` (`member_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `member_opening_balance_adjustments` (
+  `adjustment_id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `opening_balance_id` bigint unsigned NOT NULL,
+  `member_id` bigint unsigned NOT NULL,
+  `adjustment_type` enum('liability_reclassification') COLLATE utf8mb4_unicode_ci NOT NULL,
+  `from_field` varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `to_field` varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `amount` decimal(15,2) NOT NULL,
+  `reason` varchar(500) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `before_data` json NOT NULL,
+  `after_data` json NOT NULL,
+  `adjusted_by` bigint NOT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`adjustment_id`),
+  KEY `ix_opening_balance_adjustment_opening` (`opening_balance_id`,`created_at`),
+  KEY `ix_opening_balance_adjustment_member` (`member_id`,`created_at`),
+  KEY `ix_opening_balance_adjustment_actor` (`adjusted_by`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

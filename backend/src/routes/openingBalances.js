@@ -4,6 +4,7 @@ const express = require("express");
 const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
 const router = express.Router();
+const correction = require("../services/openingReversal");
 const controlRoles = requireRole("Super Administrator", "Financial Secretary");
 const { kobo, naira, lockMembers, shareBalance, validateOpeningShares, postLedgerEntries } = require("../services/shareCapital");
 const SHARE_CAPITAL_MAX = 20000;
@@ -13,12 +14,17 @@ const dateValue = (value) => value instanceof Date ? value.toISOString().slice(0
 const responseRow = (row) => row && ({ openingBalanceId: row.opening_balance_id, memberId: row.member_id, effectiveDate: dateValue(row.effective_date), ...Object.fromEntries(amountFields.map((key) => [key, Number(row[columns[key]] || 0)])), sourceReference: row.source_reference, notes: row.notes, status: row.status, postedAt: row.posted_at });
 
 router.get("/members/:memberId", authenticateToken, controlRoles, async (req, res) => {
-    const [rows] = await pool.query("SELECT * FROM member_opening_balances WHERE member_id = ? LIMIT 1", [Number(req.params.memberId)]);
+    const connection = await pool.getConnection();
+    try {
+    await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    await connection.beginTransaction();
+
+    const [rows] = await connection.query("SELECT *, DATE_FORMAT(effective_date,'%Y-%m-%d') AS effective_date FROM member_opening_balances WHERE member_id = ? LIMIT 1", [Number(req.params.memberId)]);
     let adjustments = [];
     let adjustmentSchemaReady = true;
     if (rows[0]) {
         try {
-            [adjustments] = await pool.query(`
+            [adjustments] = await connection.query(`
                 SELECT a.adjustment_id, a.adjustment_type, a.from_field, a.to_field, a.amount,
                        a.reason, a.before_data, a.after_data, a.created_at, u.username AS adjusted_by_name
                 FROM member_opening_balance_adjustments a
@@ -31,7 +37,7 @@ router.get("/members/:memberId", authenticateToken, controlRoles, async (req, re
         }
     }
     if (rows[0]) {
-        const [corrections] = await pool.query(`
+        const [corrections] = await connection.query(`
             SELECT a.audit_id, a.before_data, a.after_data, a.created_at, u.username AS adjusted_by_name
             FROM audit_logs a LEFT JOIN users u ON u.user_id = a.user_id
             WHERE a.entity_type = 'member_opening_balance' AND a.entity_id = ? AND a.action = 'correct_share_capital'
@@ -45,10 +51,37 @@ router.get("/members/:memberId", authenticateToken, controlRoles, async (req, re
         });
         adjustments = [...shareCorrections, ...adjustments].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     }
-    const current = await shareBalance(pool, Number(req.params.memberId));
-    res.json({ success: true, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady,
+    const current = await shareBalance(connection, Number(req.params.memberId));
+    const member = await correction.identity(connection, Number(req.params.memberId));
+    let reversal = null;
+    if (rows[0] && rows[0].status !== "draft") {
+        const row = rows[0];
+        const last = await correction.latest(connection, row.opening_balance_id);
+        const [terms] = await connection.query(
+            "SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? ORDER BY schedule_id",
+            [row.opening_balance_id]);
+        reversal = {
+            last, revision: correction.revision(member, row, terms),
+            canDecide: req.user?.roles?.includes("Super Administrator") &&
+                String(req.user.userId) !== String(last?.actor) &&
+                String(req.user.userId) !== String(row.posted_by)
+        };
+    }
+    await connection.commit();
+
+    res.json({ success: true, member, reversal, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady,
+        draftRevision: rows[0]?.status === "draft" ? correction.revision(member,rows[0],[]) : null,
         shareCapitalBalance: Number(current) / 100,
         shareCapitalAvailable: Math.max(0, 20000 - Number(current) / 100) });
+    } catch (error) {
+        await connection.rollback();
+        return res.status(500).json({
+            success: false,
+            message: "Unable to load opening balances."
+        });
+    } finally {
+        connection.release();
+    }
 });
 
 router.put("/members/:memberId", authenticateToken, controlRoles, async (req, res) => {
@@ -138,8 +171,14 @@ router.post("/members/:memberId/post", authenticateToken, controlRoles, async (r
         await connection.beginTransaction();
         const memberId = Number(req.params.memberId);
         await lockMembers(connection, [memberId]);
-        const [rows] = await connection.query("SELECT * FROM member_opening_balances WHERE member_id = ? AND status = 'draft' FOR UPDATE", [memberId]);
+        const [rows] = await connection.query("SELECT *, DATE_FORMAT(effective_date,'%Y-%m-%d') AS effective_date FROM member_opening_balances WHERE member_id = ? AND status = 'draft' FOR UPDATE", [memberId]);
         if (!rows.length) { await connection.rollback(); return res.status(409).json({ success: false, message: "An editable draft is required before posting." }); }
+        const member = await correction.identity(connection,memberId,true);
+        if (!member.number || !member.name || req.body?.membershipNo !== member.number ||
+            req.body?.memberName !== member.name || req.body?.expectedRevision !== correction.revision(member,rows[0],[])) {
+            await connection.rollback();
+            return res.status(409).json({success:false,message:"Reload and verify the member and saved amounts before posting."});
+        }
         const row = rows[0]; const reference = `OPEN-${row.opening_balance_id}`;
         if (Number(row.share_capital || 0) > SHARE_CAPITAL_MAX) {
             await connection.rollback();
@@ -164,6 +203,7 @@ router.get('/members/:memberId/repayment-schedules',authenticateToken,controlRol
  try{
   const id=Number(req.params.memberId);
   const [[opening]]=await pool.query('SELECT * FROM member_opening_balances WHERE member_id=?',[id]);
+  if(opening?.status==="reversed") return res.json({success:true,schemaReady:true,schedules:[],periods:[],debts:[]});
   const [periods]=await pool.query("SELECT period_id,period_name,DATE_FORMAT(start_date,'%Y-%m-%d') AS start_date FROM cooperative_periods WHERE status='open' AND end_date>=CURDATE() ORDER BY start_date");
   let schedules=[],schemaReady=true;
   try{[schedules]=await pool.query('SELECT * FROM opening_debt_schedules WHERE member_id=?',[id]);}catch(e){if(e.code!=='ER_NO_SUCH_TABLE')throw e;schemaReady=false;}
@@ -199,5 +239,7 @@ router.put('/members/:memberId/repayment-schedules/:type',authenticateToken,cont
   return res.status(e.code==='ER_NO_SUCH_TABLE'?503:e.status||500).json({success:false,message:e.code==='ER_NO_SUCH_TABLE'?'Install repayment-schedule migration 037 first.':e.status?e.message:'Unable to save repayment terms.'});}
  finally{c.release();}
 });
+
+router.post("/members/:memberId/reversal", authenticateToken, controlRoles, correction.handler(pool));
 
 module.exports = router;

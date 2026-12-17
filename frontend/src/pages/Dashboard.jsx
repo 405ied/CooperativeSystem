@@ -261,9 +261,23 @@ function Dashboard() {
 
 
                 <StatCard
+                    title="External Business"
+                    value={dashboard.outstandingObligations.externalBusiness == null
+                        ? "Unavailable"
+                        : money(dashboard.outstandingObligations.externalBusiness)}
+                    subtitle={dashboard.outstandingObligations.externalBusiness == null
+                        ? "External breakdown unavailable"
+                        : "Customers " + money(dashboard.outstandingObligations.externalCustomers)
+                            + " · Member openings " + money(dashboard.outstandingObligations.externalMemberOpening)}
+                    icon="▧"
+                />
+
+                <StatCard
                     title="Other Member Liabilities"
                     value={money(dashboard.outstandingObligations.otherMemberLiabilities)}
-                    subtitle="Uploaded external business and other liabilities"
+                    subtitle={dashboard.outstandingObligations.externalBusiness == null
+                        ? "Includes member external opening balances"
+                        : "Other opening liabilities"}
                     icon="◇"
                 />
 
@@ -389,6 +403,12 @@ function Dashboard() {
                             money={money}
                         />
 
+
+                        <AllocationRow
+                            label="External Business repayments"
+                            value={dashboard.currentPeriodActivity.allocations.externalBusiness}
+                            money={money}
+                        />
 
                         <AllocationRow
                             label="Internal Business"
