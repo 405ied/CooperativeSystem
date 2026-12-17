@@ -4,6 +4,7 @@ const express = require("express");
 const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
 const router = express.Router();
+const replacement = require("../services/openingReplacement");
 const correction = require("../services/openingReversal");
 const controlRoles = requireRole("Super Administrator", "Financial Secretary");
 const { kobo, naira, lockMembers, shareBalance, validateOpeningShares, postLedgerEntries } = require("../services/shareCapital");
@@ -19,7 +20,7 @@ router.get("/members/:memberId", authenticateToken, controlRoles, async (req, re
     await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
     await connection.beginTransaction();
 
-    const [rows] = await connection.query("SELECT *, DATE_FORMAT(effective_date,'%Y-%m-%d') AS effective_date FROM member_opening_balances WHERE member_id = ? LIMIT 1", [Number(req.params.memberId)]);
+    const [rows] = await connection.query("SELECT *, DATE_FORMAT(effective_date,'%Y-%m-%d') AS effective_date FROM member_opening_balances WHERE member_id = ? ORDER BY opening_balance_id DESC LIMIT 1", [Number(req.params.memberId)]);
     let adjustments = [];
     let adjustmentSchemaReady = true;
     if (rows[0]) {
@@ -67,9 +68,11 @@ router.get("/members/:memberId", authenticateToken, controlRoles, async (req, re
                 String(req.user.userId) !== String(row.posted_by)
         };
     }
+    const replacementState = await replacement.state(connection, rows[0], req.user);
     await connection.commit();
 
-    res.json({ success: true, member, reversal, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady,
+    res.json({ success: true, member, reversal, replacement:replacementState,
+        replacesOpeningId: rows[0]?.replaces_opening_id ?? null, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady,
         draftRevision: rows[0]?.status === "draft" ? correction.revision(member,rows[0],[]) : null,
         shareCapitalBalance: Number(current) / 100,
         shareCapitalAvailable: Math.max(0, 20000 - Number(current) / 100) });
@@ -127,7 +130,7 @@ router.post("/members/:memberId/reclassify-development-arrears", authenticateTok
         await connection.beginTransaction();
         const [rows] = await connection.query(`
             SELECT opening_balance_id, development_levy_arrears, other_member_liability, status
-            FROM member_opening_balances WHERE member_id = ? LIMIT 1 FOR UPDATE
+            FROM member_opening_balances WHERE member_id = ? AND status = 'posted' LIMIT 1 FOR UPDATE
         `, [memberId]);
         if (!rows.length || rows[0].status !== "posted") {
             await connection.rollback();
@@ -202,11 +205,11 @@ router.post("/members/:memberId/post", authenticateToken, controlRoles, async (r
 router.get('/members/:memberId/repayment-schedules',authenticateToken,controlRoles,async(req,res)=>{
  try{
   const id=Number(req.params.memberId);
-  const [[opening]]=await pool.query('SELECT * FROM member_opening_balances WHERE member_id=?',[id]);
+  const [[opening]]=await pool.query('SELECT * FROM member_opening_balances WHERE member_id=? ORDER BY opening_balance_id DESC LIMIT 1',[id]);
   if(opening?.status==="reversed") return res.json({success:true,schemaReady:true,schedules:[],periods:[],debts:[]});
   const [periods]=await pool.query("SELECT period_id,period_name,DATE_FORMAT(start_date,'%Y-%m-%d') AS start_date FROM cooperative_periods WHERE status='open' AND end_date>=CURDATE() ORDER BY start_date");
   let schedules=[],schemaReady=true;
-  try{[schedules]=await pool.query('SELECT * FROM opening_debt_schedules WHERE member_id=?',[id]);}catch(e){if(e.code!=='ER_NO_SUCH_TABLE')throw e;schemaReady=false;}
+  try{[schedules]=await pool.query('SELECT * FROM opening_debt_schedules WHERE member_id=? AND opening_balance_id=?',[id,opening?.opening_balance_id??null]);}catch(e){if(e.code!=='ER_NO_SUCH_TABLE')throw e;schemaReady=false;}
   const [paid]=await pool.query('SELECT liability_type,SUM(amount) AS amount FROM member_opening_liability_repayments WHERE member_id=? AND reversed_at IS NULL GROUP BY liability_type',[id]);
   const totals=Object.fromEntries(paid.map(x=>[x.liability_type,Number(x.amount)]));
   const debts=CHANNELS.map(([type,, ,column,label])=>({type,label,outstanding:Math.max(0,Number(opening?.[column]||0)-Number(totals[type]||0))}));
@@ -241,5 +244,8 @@ router.put('/members/:memberId/repayment-schedules/:type',authenticateToken,cont
 });
 
 router.post("/members/:memberId/reversal", authenticateToken, controlRoles, correction.handler(pool));
+
+router.post("/members/:memberId/replacement", authenticateToken, controlRoles,
+    correction.handler(pool, replacement.processReplacement(columns)));
 
 module.exports = router;

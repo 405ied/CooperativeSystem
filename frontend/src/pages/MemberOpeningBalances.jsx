@@ -1,3 +1,4 @@
+import OpeningReplacement from "../components/OpeningReplacement";
 import OpeningReversal from "../components/OpeningReversal";
 import RepaymentScheduleEditor from "../components/RepaymentScheduleEditor";
 import { useEffect, useState } from "react";
@@ -14,6 +15,8 @@ function MemberOpeningBalances(){
  return <Record key={memberId} memberId={memberId}/>;
 }
 function Record({memberId}){
+ const [replacement,setReplacement]=useState(null);
+ const [predecessor,setPredecessor]=useState(null);
  const [member,setMember]=useState(null);
  const [revision,setRevision]=useState(null);
  const [reversal,setReversal]=useState(null);
@@ -22,6 +25,8 @@ function Record({memberId}){
  const navigate=useNavigate(); const [form,setForm]=useState(empty); const [status,setStatus]=useState("draft"); const [busy,setBusy]=useState(true); const [message,setMessage]=useState(""); const [adjustments,setAdjustments]=useState([]); const [adjustmentSchemaReady,setAdjustmentSchemaReady]=useState(false); const [adjustment,setAdjustment]=useState({amount:"",reason:""});
  const load=async()=>{setBusy(true);setRevision(null);setReversal(null);try{const {data}=await api.get(`/opening-balances/members/${memberId}`);if(String(data.member?.memberId)!==String(memberId))throw Error("Unexpected member");
  setMember(data.member);
+ setReplacement(data.replacement || null);
+ setPredecessor(data.replacesOpeningId || null);
  setRevision(data.draftRevision);
  setReversal(data.reversal);
  setShareAvailable(data.shareCapitalAvailable??20000);setShareBalance(data.shareCapitalBalance??0);setAdjustments(data.adjustments||[]);setAdjustmentSchemaReady(Boolean(data.adjustmentSchemaReady));if(data.balance){setForm(Object.fromEntries(Object.entries({...empty,...data.balance}).map(([k,v])=>[k,v??""])));setStatus(data.balance.status);}else{setForm(empty);setStatus("draft");}}catch(e){setMessage(e.response?.data?.message||"Unable to load opening balances.");}finally{setBusy(false);}};
@@ -49,12 +54,12 @@ function Record({memberId}){
         await load();
     }catch(x){setMessage(x.response?.data?.message||"Reload to verify the posting.");setBusy(false);}
  };
- const correctOpening=async payload=>{
-    if(busy || status!=="posted")return;
+ const correctOpening=async(payload,replacing=false)=>{
+    if(busy || status!==(replacing?"reversed":"posted"))return;
     setBusy(true);
     try{
-        const {data}=await api.post("/opening-balances/members/"+memberId+"/reversal",payload);
-        setMessage(data.reference ? "Reversal recorded: "+data.reference :
+        const {data} = await api.post("/opening-balances/members/" + memberId + (replacing?"/replacement":"/reversal"), payload);
+        setMessage(data.reference ? (replacing?"Corrected balance posted: ":"Reversal recorded: ") + data.reference :
             data.action==="request" ? "Request submitted for independent review." : "Request rejected.");
     }catch(x){setMessage(x.response?.data?.message||"Check correction status before retrying.");}
     finally{await load();}
@@ -63,6 +68,7 @@ function Record({memberId}){
  const total=(keys)=>keys.reduce((s,k)=>s+Number(form[k]||0),0); const assets=total(["ordinarySavings","targetSavings","shareCapital","otherMemberAsset"]); const liabilities=total(["normalLoanOutstanding","compassionLoanOutstanding","internalBusinessOutstanding","externalBusinessOutstanding","developmentLevyArrears","otherMemberLiability"]);
  if (status === "reversed") return <DashboardLayout>
     <button className="back-button" onClick={()=>navigate("/members/" + memberId)}>Member Financial Record</button>
+    {message && <p className="form-alert" role="status">{message}</p>}
     <section className="dashboard-panel">
         <h2>Opening balance reversed</h2>
         <p>{member?.name} · {member?.number} · {reversal?.last?.reference}</p>
@@ -71,9 +77,13 @@ function Record({memberId}){
         <p>{form.effectiveDate} · {form.sourceReference}</p>
         {amounts.map(([label,key])=><p key={key}>{label} · {Number(form[key]).toLocaleString("en-NG",{style:"currency",currency:"NGN"})}</p>)}
     </section>
+    {replacement && member && reversal?.last?.action==="approve" &&
+        <OpeningReplacement key={replacement.last?.id || "new"} member={member} original={form}
+            fields={amounts} reversal={reversal} state={replacement} busy={busy}
+            submit={payload=>correctOpening(payload,true)}/>}
  </DashboardLayout>;
 
- return <DashboardLayout><div className="page-header"><div><button className="back-button" onClick={()=>navigate(`/members/${memberId}`)}>← Member Financial Record</button><span className="section-eyebrow">Controlled migration</span><h2>Existing Member Opening Balances</h2>{member && <h3>{member.name} · {member.number}</h3>}<p>Financial Secretary and Super Administrator only.</p></div><span className={`status-badge ${status==='posted'?'active':'pending'}`}>{status}</span></div>{message&&<div className="form-alert">{message}</div>}<form className="dashboard-panel" onSubmit={save}><div className="business-price-grid"><div><span>Total member assets</span><strong>₦{assets.toLocaleString()}</strong></div><div><span>Total member liabilities</span><strong>₦{liabilities.toLocaleString()}</strong></div></div><p className="member-rule-note">Current posted share capital: ₦{shareBalance.toLocaleString()}. Available for this opening balance: ₦{shareAvailable.toLocaleString()}. The server checks the balance again when saving and posting.</p><div className="form-grid"><label className="payment-field"><span>Effective Date *</span><input name="effectiveDate" type="date" required disabled={status==='posted'} value={form.effectiveDate} onChange={update}/></label><label className="payment-field"><span>Source Reference *</span><input name="sourceReference" required disabled={status==='posted'} placeholder="Ledger/page or approved schedule" value={form.sourceReference} onChange={update}/></label>{amounts.map(([label,name])=><label className="payment-field" key={name}><span>{label}</span><input name={name} type="number" min="0" max={name==="shareCapital"?shareAvailable:undefined} step="0.01" disabled={status==='posted'} value={form[name]} onChange={update}/></label>)}<label className="payment-field loan-field-full"><span>Verification Notes</span><textarea name="notes" rows="3" disabled={status==='posted'} value={form.notes} onChange={update}/></label></div><div className="form-alert">Enter unpaid development levies from before the opening-balance month here. For example, August and September at ₦300 each is ₦600. The current month accrues automatically; do not include it. Feasibility/Fisebililah is charged separately when due. Keep other liabilities in “Other Member Liability.” If this levy arrears amount is already in that field in a draft, move it here and clear the old field before posting.</div>{status==='draft'&&<div className="payment-form-actions"><button className="table-action-button" disabled={busy}>{busy?"Saving...":"Save Draft"}</button><button type="button" className="primary-button" disabled={busy || !revision} onClick={post}>Post Verified Balances</button></div>}</form>
+ return <DashboardLayout><div className="page-header"><div><button className="back-button" onClick={()=>navigate(`/members/${memberId}`)}>← Member Financial Record</button><span className="section-eyebrow">Controlled migration</span><h2>Existing Member Opening Balances</h2>{member && <h3>{member.name} · {member.number}</h3>}{predecessor && <p>Corrected OPEN-{form.openingBalanceId} replaces reversed OPEN-{predecessor}.</p>}<p>Financial Secretary and Super Administrator only.</p></div><span className={`status-badge ${status==='posted'?'active':'pending'}`}>{status}</span></div>{message&&<div className="form-alert">{message}</div>}<form className="dashboard-panel" onSubmit={save}><div className="business-price-grid"><div><span>Total member assets</span><strong>₦{assets.toLocaleString()}</strong></div><div><span>Total member liabilities</span><strong>₦{liabilities.toLocaleString()}</strong></div></div><p className="member-rule-note">Current posted share capital: ₦{shareBalance.toLocaleString()}. Available for this opening balance: ₦{shareAvailable.toLocaleString()}. The server checks the balance again when saving and posting.</p><div className="form-grid"><label className="payment-field"><span>Effective Date *</span><input name="effectiveDate" type="date" required disabled={status==='posted'} value={form.effectiveDate} onChange={update}/></label><label className="payment-field"><span>Source Reference *</span><input name="sourceReference" required disabled={status==='posted'} placeholder="Ledger/page or approved schedule" value={form.sourceReference} onChange={update}/></label>{amounts.map(([label,name])=><label className="payment-field" key={name}><span>{label}</span><input name={name} type="number" min="0" max={name==="shareCapital"?shareAvailable:undefined} step="0.01" disabled={status==='posted'} value={form[name]} onChange={update}/></label>)}<label className="payment-field loan-field-full"><span>Verification Notes</span><textarea name="notes" rows="3" disabled={status==='posted'} value={form.notes} onChange={update}/></label></div><div className="form-alert">Enter unpaid development levies from before the opening-balance month here. For example, August and September at ₦300 each is ₦600. The current month accrues automatically; do not include it. Feasibility/Fisebililah is charged separately when due. Keep other liabilities in “Other Member Liability.” If this levy arrears amount is already in that field in a draft, move it here and clear the old field before posting.</div>{status==='draft'&&<div className="payment-form-actions"><button className="table-action-button" disabled={busy}>{busy?"Saving...":"Save Draft"}</button><button type="button" className="primary-button" disabled={busy || !revision} onClick={post}>Post Verified Balances</button></div>}</form>
 {status==="posted" && member && reversal &&
  <OpeningReversal key={reversal.last?.id || "new"} member={member} reversal={reversal}
  form={form} busy={busy} submit={correctOpening}/>}

@@ -126,6 +126,79 @@ test("Opening correction with independent approval and rollback", async () => {
         await q("INSERT INTO member_opening_liability_repayments(member_id,liability_type,amount,payment_date,reversed_at) VALUES (2,'external_business',100,CURDATE(),NULL),(2,'external_business',50,CURDATE(),NOW())");
         assert.equal(Number((await q(openings))[0].external_business),89900);
         console.log("PASS dashboard customer status, installments, member openings, repayment and reversal");
-        console.log("PASS original preserved, other member unchanged, balances zero, audit rollback and competing decisions");
+
+        // Upgrade a populated database after OB1. No changes to the original ledger or schedules.
+        const migration=require("node:fs").readFileSync(require.resolve("../sql/047_corrected_openings.sql"),"utf8");
+        await fixtures.assertSandbox(pool);
+        await q(migration);
+        const original=await read(1);
+        const source=await q("SELECT * FROM member_opening_balances WHERE member_id=1");
+        const terms=await q("SELECT * FROM opening_debt_schedules WHERE member_id=1 ORDER BY schedule_id");
+        const correct={...payload,expectedRevision:original.reversal.revision,reversalId:original.reversal.last.id,
+            requestId:null,effectiveDate:original.replacement.today,sourceReference:"NEW-REGISTER",
+            amounts:{ordinarySavings:"735.19",targetSavings:"10.00",shareCapital:"50",
+                normalLoanOutstanding:"1200",compassionLoanOutstanding:"0",internalBusinessOutstanding:"0",
+                externalBusinessOutstanding:"0",otherMemberAsset:"0",otherMemberLiability:"20",developmentLevyArrears:"0"},
+            repaymentTerms:{normal_loan:{remainingMonths:3,firstPeriodId:1}}};
+        const replace=(action,actor,extra={})=>call(1,"/replacement",{...correct,action,...extra},actor);
+        await expectCode(replace("request",2),403);
+        await expectCode(replace("request",1,{membershipNo:"SYNTHETIC-2"}),409);
+        await expectCode(replace("request",1,{reversalId:"0"}),409);
+        await expectCode(replace("request",1,{amounts:{...correct.amounts,shareCapital:"20000.01"}}),409);
+        await expectCode(replace("request",1,{repaymentTerms:{}}),409);
+        await expectCode(replace("request",1,{amounts:{...correct.amounts,ordinarySavings:"1.123"}}),400);
+        await expectCode(replace("request",1),200);
+        const pending=await read(1);
+        assert.equal(pending.balance.status,"reversed");
+        assert.equal(pending.shareCapitalBalance,0);
+        correct.requestId=pending.replacement.last.id;
+        await expectCode(replace("request",1),409);
+        await q("INSERT INTO user_roles VALUES(1,2)");
+        await expectCode(replace("approve",1),403);
+        await expectCode(replace("reject",3),200);
+        await expectCode(replace("approve",2),409);
+        correct.requestId=(await read(1)).replacement.last.id;
+        await expectCode(replace("request",1),200);
+        await expectCode(replace("approve",2),409);
+        correct.requestId=(await read(1)).replacement.last.id;
+        await q("INSERT INTO receipts(member_id) VALUES(1)");
+        await expectCode(replace("approve",2),409);
+        await q("DELETE FROM receipts WHERE member_id=1");
+        await q("UPDATE cooperative_periods SET status='closed' WHERE period_id=1");
+        await expectCode(replace("approve",2),409);
+        await q("UPDATE cooperative_periods SET status='open' WHERE period_id=1");
+        const prior=await q("SELECT * FROM member_ledger_entries ORDER BY member_ledger_id");
+        pool.getConnection=async()=>{
+            const c=await getConnection();
+            const query=c.query.bind(c);
+            c.query=(sql,...args)=>{
+                if(sql.includes("INSERT INTO audit_logs") && sql.includes("opening_replacement"))throw Error("final audit failure");
+                return query(sql,...args);
+            };
+            return c;
+        };
+        try{await expectCode(replace("approve",2),500)}finally{pool.getConnection=getConnection}
+        assert.deepEqual(await q("SELECT * FROM member_ledger_entries ORDER BY member_ledger_id"),prior);
+        assert.deepEqual(await q("SELECT * FROM member_opening_balances WHERE member_id=1"),source);
+        assert.deepEqual(await q("SELECT * FROM opening_debt_schedules WHERE member_id=1 ORDER BY schedule_id"),terms);
+        const decisions=await Promise.all([2,3].map(actor=>replace("approve",actor,{amounts:{ordinarySavings:"999"}})));
+        assert.deepEqual(decisions.map(r=>r.code).sort(),[200,409],decisions.map(r=>r.data.message).join(" "));
+        const posted=await read(1);
+        assert.equal(posted.balance.status,"posted");
+        assert.equal(posted.replacesOpeningId,original.balance.openingBalanceId);
+        assert.equal(posted.balance.ordinarySavings,735.19);
+        assert.equal(posted.shareCapitalBalance,50);
+        const plans=await q("SELECT * FROM opening_debt_schedules WHERE opening_balance_id=?",[posted.balance.openingBalanceId]);
+        assert.equal(plans.length,1);
+        assert.equal(plans[0].remaining_months,3);
+        assert.deepEqual(await q("SELECT * FROM member_opening_balances WHERE member_id=1 AND status='reversed'"),source);
+        assert.deepEqual(await read(2),untouched);
+        await expectCode(replace("approve",2),409);
+        const position=await q(`SELECT code,SUM(IF(direction='credit',amount,-amount)) total
+            FROM member_ledger_entries JOIN member_accounts USING(member_account_id)
+            JOIN member_account_types USING(account_type_id) WHERE member_id=1 GROUP BY code`);
+        assert.deepEqual(Object.fromEntries(position.map(r=>[r.code,Number(r.total)])),{ORD_SAV:735.19,TGT_SAV:10,SHARES:50});
+        console.log("OB2 PASS migration, request, rejection, resubmission, rollback, concurrent approval, schedules, ledger and history");
+
     });
 });

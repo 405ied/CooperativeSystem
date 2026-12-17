@@ -49,3 +49,5 @@
 !/backend/sql/039_private_document_storage.sql
 !/backend/sql/040_additional_and_topups.sql
 !/backend/sql/041_external_business_guarantees.sql
+
+!/backend/sql/047_corrected_openings.sql

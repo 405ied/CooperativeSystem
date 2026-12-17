@@ -34,7 +34,11 @@ async function latest(c, openingId, lock = false) {
 }
 
 function revision(member, row, terms) {
-    return createHash("sha256").update(JSON.stringify([member, row, terms])).digest("hex");
+    // Keep pre-OB2 approval hashes stable across the additive schema change.
+    const snapshot = {...row};
+    delete snapshot.active_slot;
+    if (snapshot.replaces_opening_id == null) delete snapshot.replaces_opening_id;
+    return createHash("sha256").update(JSON.stringify([member, snapshot, terms])).digest("hex");
 }
 
 // Only a pristine opening is eligible. Never debit unrelated credits.
@@ -97,8 +101,28 @@ async function inspect(c, row) {
         FROM member_accounts a JOIN member_account_types t USING(account_type_id)
         JOIN member_ledger_entries l USING(member_account_id)
         WHERE a.member_id=? ORDER BY l.member_ledger_id FOR UPDATE`, [id]);
-    matchCredits(row, entries);
-    return {entries, today, period_id};
+    // Every historical credit must have a matching debit on the same account.
+    // Only the current posted opening may contribute unmatched credits.
+    const [history] = await c.query(`SELECT *,DATE_FORMAT(effective_date,'%Y-%m-%d') effective_date
+        FROM member_opening_balances WHERE member_id=? AND status='reversed' FOR UPDATE`, [id]);
+    let current = entries;
+    for (const prior of history) {
+        const belongs = item => String(item.source_id) === String(prior.opening_balance_id) &&
+            ["opening_balance","opening_reversal"].includes(item.source_type);
+        const pair = current.filter(belongs);
+        const credits = pair.filter(item => item.source_type === "opening_balance");
+        matchCredits(prior, credits);
+        const reversal = await latest(c,prior.opening_balance_id,true);
+        check(reversal?.action === "approve" && reversal.reference === "OPEN-REV-"+prior.opening_balance_id &&
+            pair.length === 2*credits.length && credits.every(credit => pair.some(debit =>
+                debit.direction === "debit" && debit.source_type === "opening_reversal" &&
+                debit.reference_no === reversal.reference && debit.member_account_id === credit.member_account_id &&
+                kobo(debit.amount) === kobo(credit.amount))), "Unverified prior reversal. Reconcile the ledger first.");
+        current = current.filter(item => !belongs(item));
+    }
+    if (row.status === "reversed") check(!current.length,"Additional ledger activity requires manual reconciliation.");
+    else matchCredits(row, current);
+    return {entries:current, today, period_id};
 }
 
 async function processCorrection(c, id, actor, body) {
@@ -158,7 +182,7 @@ async function processCorrection(c, id, actor, body) {
     return {success:true, action, reference:data.reference};
 }
 
-function handler(pool) {
+function handler(pool, processAction = processCorrection) {
     return async (req,res) => {
         let c;
         try {
@@ -167,15 +191,18 @@ function handler(pool) {
             c = await pool.getConnection();
             await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
             await c.beginTransaction();
-            const result = await processCorrection(c,id,req.user.userId,req.body || {});
+            const result = await processAction(c,id,req.user.userId,req.body || {});
             await c.commit();
             return res.json(result);
         } catch (error) {
             try { await c?.rollback(); } catch { c.destroy(); c=null; }
+            if (error instanceof require("./shareCapital").FinancialValidationError) {
+                return res.status(409).json({success:false,message:error.message});
+            }
             const contention = [1205,1213].includes(error.errno);
             return res.status(error.publicStatus || (contention ? 409 : 500)).json({success:false,
                 message:error.publicStatus ? error.message : "Could not confirm correction. Reload and check its status."});
         } finally { c?.release(); }
     };
 }
-module.exports = {identity,confirmMember,latest,revision,handler};
+module.exports = {identity,confirmMember,latest,revision,handler,inspect,check};
