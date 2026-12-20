@@ -5,6 +5,8 @@ const { replaceDraftDebtSchedules } = require("./openingDebtDrafts");
 const { verifyOpeningSchedulesForPosting } = require("./openingDebtPosting");
 const { identity, confirmMember, latest, revision, inspect, check } = require("./openingReversal");
 
+const {calendar,windowFor,timing}=require("./openingDate");
+const {validateStoredOpeningSchedules}=require("./openingDebtPosting");
 const ADMIN = "Super Administrator";
 const SECRETARY = "Financial Secretary";
 
@@ -23,7 +25,7 @@ async function state(c, row, user) {
     const [periods] = await c.query(`SELECT period_id,period_name,
         DATE_FORMAT(start_date,'%Y-%m-%d') start_date, DATE_FORMAT(end_date,'%Y-%m-%d') end_date,
         DATE_FORMAT(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR),'%Y-%m-%d') today
-        FROM cooperative_periods WHERE status='open' AND end_date>=DATE(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR))
+        FROM cooperative_periods WHERE status='open'
         ORDER BY start_date`);
     return {last,periods,today:periods[0]?.today,
         canRequest:!!user?.roles?.includes(SECRETARY),
@@ -65,7 +67,10 @@ async function post(c,old,proposal,actor,request,columns) {
     const [[saved]]=await c.query(`SELECT *,DATE_FORMAT(effective_date,'%Y-%m-%d') AS effective_date
         FROM member_opening_balances WHERE opening_balance_id=? FOR UPDATE`,[key]);
     check(names.every((name,i)=>kobo(saved[name])===kobo(values[i])),"Saved amounts differ from the approved request.");
-    await verifyOpeningSchedulesForPosting(c,saved);
+    if(proposal.historical){
+        const [stored]=await c.query("SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? FOR UPDATE",[key]);
+        validateStoredOpeningSchedules(saved,stored);
+    }else await verifyOpeningSchedulesForPosting(c,saved);
     const credits=[];
     for(const [code,field] of [["ORD_SAV","ordinarySavings"],["TGT_SAV","targetSavings"],["SHARES","shareCapital"]]){
         if(!kobo(proposal.amounts[field]))continue;
@@ -122,15 +127,29 @@ function processReplacement(columns) {
             check(data.revision===body.expectedRevision && (requesting ||
                 (last.data.revision===data.revision && last.data.reversalId===reversal.id)),
                 "Original record changed. Reject stale requests and review again.");
-            const {today,period_id}=await inspect(c,old);
+            const {today,period_id,priorPairs}=await inspect(c,old);
             const input=requesting?body:last.data.proposal;
             const proposal=validate(input,columns);
-            check(requesting || (last.data.periodId===period_id && input.effectiveDate===today),
+            check(requesting || (last.data.periodId===period_id && (input.postingDay??input.effectiveDate)===today),
                 "The posting day or period changed. Reject and resubmit for the current day.");
-            check(!requesting || body.effectiveDate===today,"Reload to verify today's posting date.");
-            proposal.effectiveDate=today;
+            proposal.postingDay=today;
+            proposal.effectiveDate=input.effectiveDate;
+            proposal.historical=input.effectiveDate!==today;
             await validateOpeningShares(c,id,proposal.amounts.shareCapital);
-            await verifyOpeningDebtPeriods(c,proposal.schedules,today);
+            if(proposal.historical){
+                const start=priorPairs.reduce((d,p)=>p.credit.day<d?p.credit.day:d,proposal.effectiveDate);
+                const {first,span}=windowFor(await calendar(c,true),proposal.effectiveDate,today,start);
+                check(proposal.schedules.every(s=>s.firstPeriodId===Number(first.period_id)),
+                    "Select the period immediately after the historical closing date for each debt.");
+                proposal.calendarHash=revision(member,{span,priorPairs},[]);
+                check(requesting || proposal.calendarHash===input.calendarHash,"Review the changed periods and resubmit.");
+                data.lines=[];
+                for(const {credit,debit} of priorPairs){
+                    check(credit.day<=debit.day && debit.day<=today,"Invalid reversal dates.");
+                    data.lines.push(...timing([credit],debit.day,key,"OPEN-DATE-REV-"+key));
+                }
+                if(!requesting)await postLedgerEntries(c,data.lines);
+            }else await verifyOpeningDebtPeriods(c,proposal.schedules,today);
             Object.assign(data,{proposal,periodId:period_id});
             if(!requesting)Object.assign(data,await post(c,old,proposal,actor,last,columns));
         }

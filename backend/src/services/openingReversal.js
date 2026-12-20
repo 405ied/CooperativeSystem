@@ -69,7 +69,7 @@ const dependencies = [
     ["member_monthly_levies", "member_id", "levy payment", " AND development_levy_paid>0"]
 ];
 
-async function inspect(c, row) {
+async function inspect(c, row, options={}) {
     const id = row.member_id;
     const key = row.opening_balance_id;
     const [periods] = await c.query(`
@@ -84,7 +84,15 @@ async function inspect(c, row) {
         WHERE status='closed' AND end_date>=DATE(?) AND start_date<=? LIMIT 1 FOR UPDATE`,
         [row.posted_at, today]);
     check(!closed.length, "A period has closed since posting. Review the historical accounts first.");
+    let pending=[];
     for (const [table, column, kind, filter = ""] of dependencies) {
+        if(options.date && table==="pending_member_deposits"){
+            const [deposits]=await c.query("SELECT *,DATE_FORMAT(payment_date,'%Y-%m-%d') day FROM pending_member_deposits WHERE member_id=? ORDER BY pending_deposit_id FOR UPDATE",[id]);
+            check(deposits.every(d=>d.status==="awaiting_member" && d.day>options.date && d.day<=today),
+                "Existing deposit requires manual reconciliation.");
+            pending=deposits;
+            continue;
+        }
         const [rows] = await c.query("SELECT 1 FROM " + table + " WHERE " + column +
             "=?" + filter + " LIMIT 1 FOR UPDATE", [id]);
         check(!rows.length, "Existing " + kind + " requires manual reconciliation.");
@@ -105,6 +113,7 @@ async function inspect(c, row) {
     // Only the current posted opening may contribute unmatched credits.
     const [history] = await c.query(`SELECT *,DATE_FORMAT(effective_date,'%Y-%m-%d') effective_date
         FROM member_opening_balances WHERE member_id=? AND status='reversed' FOR UPDATE`, [id]);
+    const priorPairs=[];
     let current = entries;
     for (const prior of history) {
         const belongs = item => String(item.source_id) === String(prior.opening_balance_id) &&
@@ -118,11 +127,13 @@ async function inspect(c, row) {
                 debit.direction === "debit" && debit.source_type === "opening_reversal" &&
                 debit.reference_no === reversal.reference && debit.member_account_id === credit.member_account_id &&
                 kobo(debit.amount) === kobo(credit.amount))), "Unverified prior reversal. Reconcile the ledger first.");
+        for(const credit of credits)priorPairs.push({credit,debit:pair.find(d=>
+            d.direction==="debit" && d.member_account_id===credit.member_account_id)});
         current = current.filter(item => !belongs(item));
     }
     if (row.status === "reversed") check(!current.length,"Additional ledger activity requires manual reconciliation.");
     else matchCredits(row, current);
-    return {entries:current, today, period_id};
+    return {entries:current, today, period_id,priorPairs,pending};
 }
 
 async function processCorrection(c, id, actor, body) {
@@ -137,13 +148,15 @@ async function processCorrection(c, id, actor, body) {
     const member = await identity(c,id,true);
     confirmMember(member,body);
     const [[row]] = await c.query(`SELECT *, DATE_FORMAT(effective_date,'%Y-%m-%d') AS effective_date
-        FROM member_opening_balances WHERE member_id=? FOR UPDATE`, [id]);
+        FROM member_opening_balances WHERE member_id=? ORDER BY opening_balance_id DESC LIMIT 1 FOR UPDATE`, [id]);
     check(row?.status === "posted" && row.posted_at && row.posted_by &&
         String(row.opening_balance_id) === String(body.openingBalanceId), "Reload the posted opening.");
     const key = row.opening_balance_id;
     const last = await latest(c,key,true);
     const requesting = action === "request";
     if (requesting) {
+        const [[date]]=await c.query("SELECT action FROM audit_logs WHERE entity_type='opening_date' AND entity_id=? ORDER BY audit_id DESC LIMIT 1 FOR UPDATE",[key]);
+        check(!date || date.action==="reject","A pending or completed date correction requires review.");
         check(!last || last.action === "reject", "A request already exists.");
         check((last?.id ?? null) === requestId, "Reload the latest decision.");
     } else {

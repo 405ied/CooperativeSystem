@@ -1,3 +1,4 @@
+import OpeningDateCorrection from "../components/OpeningDateCorrection";
 import OpeningReplacement from "../components/OpeningReplacement";
 import OpeningReversal from "../components/OpeningReversal";
 import RepaymentScheduleEditor from "../components/RepaymentScheduleEditor";
@@ -15,7 +16,8 @@ function MemberOpeningBalances(){
  return <Record key={memberId} memberId={memberId}/>;
 }
 function Record({memberId}){
- const [replacement,setReplacement]=useState(null);
+ const [dateCorrection,setDateCorrection]=useState(null);
+    const [replacement,setReplacement]=useState(null);
  const [predecessor,setPredecessor]=useState(null);
  const [member,setMember]=useState(null);
  const [revision,setRevision]=useState(null);
@@ -25,7 +27,8 @@ function Record({memberId}){
  const navigate=useNavigate(); const [form,setForm]=useState(empty); const [status,setStatus]=useState("draft"); const [busy,setBusy]=useState(true); const [message,setMessage]=useState(""); const [adjustments,setAdjustments]=useState([]); const [adjustmentSchemaReady,setAdjustmentSchemaReady]=useState(false); const [adjustment,setAdjustment]=useState({amount:"",reason:""});
  const load=async()=>{setBusy(true);setRevision(null);setReversal(null);try{const {data}=await api.get(`/opening-balances/members/${memberId}`);if(String(data.member?.memberId)!==String(memberId))throw Error("Unexpected member");
  setMember(data.member);
- setReplacement(data.replacement || null);
+ setDateCorrection(data.dateCorrection || null);
+        setReplacement(data.replacement || null);
  setPredecessor(data.replacesOpeningId || null);
  setRevision(data.draftRevision);
  setReversal(data.reversal);
@@ -54,12 +57,12 @@ function Record({memberId}){
         await load();
     }catch(x){setMessage(x.response?.data?.message||"Reload to verify the posting.");setBusy(false);}
  };
- const correctOpening=async(payload,replacing=false)=>{
+ const correctOpening=async(payload, replacing=false,dating=false)=>{
     if(busy || status!==(replacing?"reversed":"posted"))return;
     setBusy(true);
     try{
-        const {data} = await api.post("/opening-balances/members/" + memberId + (replacing?"/replacement":"/reversal"), payload);
-        setMessage(data.reference ? (replacing?"Corrected balance posted: ":"Reversal recorded: ") + data.reference :
+        const {data} = await api.post("/opening-balances/members/" + memberId + (dating?"/effective-date":replacing?"/replacement":"/reversal"), payload);
+        setMessage(data.reference ? (dating?"Effective date corrected: ":replacing?"Corrected balance posted: ":"Reversal recorded: ") + data.reference :
             data.action==="request" ? "Request submitted for independent review." : "Request rejected.");
     }catch(x){setMessage(x.response?.data?.message||"Check correction status before retrying.");}
     finally{await load();}
@@ -84,7 +87,10 @@ function Record({memberId}){
  </DashboardLayout>;
 
  return <DashboardLayout><div className="page-header"><div><button className="back-button" onClick={()=>navigate(`/members/${memberId}`)}>← Member Financial Record</button><span className="section-eyebrow">Controlled migration</span><h2>Existing Member Opening Balances</h2>{member && <h3>{member.name} · {member.number}</h3>}{predecessor && <p>Corrected OPEN-{form.openingBalanceId} replaces reversed OPEN-{predecessor}.</p>}<p>Financial Secretary and Super Administrator only.</p></div><span className={`status-badge ${status==='posted'?'active':'pending'}`}>{status}</span></div>{message&&<div className="form-alert">{message}</div>}<form className="dashboard-panel" onSubmit={save}><div className="business-price-grid"><div><span>Total member assets</span><strong>₦{assets.toLocaleString()}</strong></div><div><span>Total member liabilities</span><strong>₦{liabilities.toLocaleString()}</strong></div></div><p className="member-rule-note">Current posted share capital: ₦{shareBalance.toLocaleString()}. Available for this opening balance: ₦{shareAvailable.toLocaleString()}. The server checks the balance again when saving and posting.</p><div className="form-grid"><label className="payment-field"><span>Effective Date *</span><input name="effectiveDate" type="date" required disabled={status==='posted'} value={form.effectiveDate} onChange={update}/></label><label className="payment-field"><span>Source Reference *</span><input name="sourceReference" required disabled={status==='posted'} placeholder="Ledger/page or approved schedule" value={form.sourceReference} onChange={update}/></label>{amounts.map(([label,name])=><label className="payment-field" key={name}><span>{label}</span><input name={name} type="number" min="0" max={name==="shareCapital"?shareAvailable:undefined} step="0.01" disabled={status==='posted'} value={form[name]} onChange={update}/></label>)}<label className="payment-field loan-field-full"><span>Verification Notes</span><textarea name="notes" rows="3" disabled={status==='posted'} value={form.notes} onChange={update}/></label></div><div className="form-alert">Enter unpaid development levies from before the opening-balance month here. For example, August and September at ₦300 each is ₦600. The current month accrues automatically; do not include it. Feasibility/Fisebililah is charged separately when due. Keep other liabilities in “Other Member Liability.” If this levy arrears amount is already in that field in a draft, move it here and clear the old field before posting.</div>{status==='draft'&&<div className="payment-form-actions"><button className="table-action-button" disabled={busy}>{busy?"Saving...":"Save Draft"}</button><button type="button" className="primary-button" disabled={busy || !revision} onClick={post}>Post Verified Balances</button></div>}</form>
-{status==="posted" && member && reversal &&
+{status==="posted" && member && reversal && dateCorrection && reversal.last?.action!=="request" &&
+    <OpeningDateCorrection key={member.number+":"+(dateCorrection.last?.id || "new")} member={member}
+        state={dateCorrection} form={form} reversal={reversal} busy={busy} submit={body=>correctOpening(body,false,true)}/>}
+{status==="posted" && member && reversal && !["request","approve"].includes(dateCorrection?.last?.action) &&
  <OpeningReversal key={reversal.last?.id || "new"} member={member} reversal={reversal}
  form={form} busy={busy} submit={correctOpening}/>}
 {status==='posted'&&!adjustmentSchemaReady&&<div className="dashboard-panel form-alert">Posted-balance correction history is not installed yet. Apply migration 034 before recording a reclassification.</div>}{status==='posted'&&adjustmentSchemaReady&&<section className="dashboard-panel"><div className="panel-header"><div><span className="section-eyebrow">Controlled correction</span><h3>Reclassify a posted liability</h3><p>Move a verified amount from Other Member Liability into Development Levy Due Hold without changing total liabilities. Each correction is recorded in the adjustment history.</p></div></div><p className="member-rule-note">Available Other Member Liability: ₦{Number(form.otherMemberLiability||0).toLocaleString()}. Development Levy Due Hold: ₦{Number(form.developmentLevyArrears||0).toLocaleString()}.</p><form className="form-grid" onSubmit={reclassify}><label className="payment-field"><span>Amount to move (₦)</span><input type="number" min="0.01" max={form.otherMemberLiability} step="0.01" required value={adjustment.amount} onChange={event=>setAdjustment(current=>({...current,amount:event.target.value}))}/></label><label className="payment-field loan-field-full"><span>Reason and supporting reference</span><textarea minLength="5" maxLength="500" required rows="3" value={adjustment.reason} onChange={event=>setAdjustment(current=>({...current,reason:event.target.value}))}/></label><div className="payment-form-actions"><button className="primary-button" disabled={busy||Number(adjustment.amount)<=0||Number(adjustment.amount)>Number(form.otherMemberLiability)}>Record liability reclassification</button></div></form><h3>Opening-balance correction history</h3><div className="table-container"><table><thead><tr><th>Date</th><th>Amount</th><th>Correction</th><th>Reason</th><th>Recorded by</th></tr></thead><tbody>{adjustments.map(item=><tr key={item.adjustment_id}><td>{String(item.created_at).slice(0,19)}</td><td>₦{Number(item.amount).toLocaleString()}</td><td>{item.adjustment_type === "share_capital_correction" ? `Share capital: ₦${Number(item.previousShareCapital).toLocaleString()} → ₦${Number(item.correctedShareCapital).toLocaleString()} (reversed and reposted)` : `${item.from_field.replaceAll("_"," ")} → ${item.to_field.replaceAll("_"," ")}`}</td><td>{item.reason}</td><td>{item.adjusted_by_name||"Administrator"}</td></tr>)}{!adjustments.length&&<tr><td colSpan="5">No posted-balance corrections have been recorded.</td></tr>}</tbody></table></div></section>}{status==='posted'&&<RepaymentScheduleEditor memberId={memberId}/>}</DashboardLayout>;

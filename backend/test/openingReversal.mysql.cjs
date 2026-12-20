@@ -200,5 +200,108 @@ test("Opening correction with independent approval and rollback", async () => {
         assert.deepEqual(Object.fromEntries(position.map(r=>[r.code,Number(r.total)])),{ORD_SAV:735.19,TGT_SAV:10,SHARES:50});
         console.log("OB2 PASS migration, request, rejection, resubmission, rollback, concurrent approval, schedules, ledger and history");
 
+        // OB3: two open historical periods immediately before the fixture's current one.
+        await q("ALTER TABLE pending_member_deposits ADD pending_deposit_id BIGINT PRIMARY KEY AUTO_INCREMENT, ADD payment_date DATE, ADD status VARCHAR(30), ADD amount DECIMAL(18,2)");
+        for(const n of [1,2]){
+            await q(`INSERT INTO cooperative_periods(period_id,period_year,period_month,period_name,start_date,end_date,status)
+                SELECT ?,YEAR(d),MONTH(d),?,d,DATE_SUB(DATE_ADD(d,INTERVAL 1 MONTH),INTERVAL 1 DAY),'open'
+                FROM (SELECT DATE_SUB(start_date,INTERVAL ? MONTH) d FROM cooperative_periods WHERE period_id=1) x`,
+                [100+n,"Prior "+n,n]);
+        }
+        const [{day}]=await q("SELECT DATE_FORMAT(end_date,'%Y-%m-%d') day FROM cooperative_periods WHERE period_id=102");
+        await q("INSERT INTO pending_member_deposits(member_id,status,payment_date,amount) SELECT 1,'awaiting_member',end_date,10 FROM cooperative_periods WHERE period_id=101");
+        // The prior mistaken credits predate their reversal.
+        await q("UPDATE member_opening_balances SET effective_date=DATE_SUB(?,INTERVAL 1 DAY) WHERE opening_balance_id=?",[day,original.balance.openingBalanceId]);
+        await q("UPDATE member_ledger_entries SET value_date=DATE_SUB(?,INTERVAL 1 DAY) WHERE source_id=? AND source_type='opening_balance'",[day,original.balance.openingBalanceId]);
+        const baseline=await read(1);
+        const req={...payload,openingBalanceId:baseline.balance.openingBalanceId,expectedRevision:baseline.reversal.revision,
+            requestId:null,effectiveDate:day,firstPeriodId:101};
+        const dateAction=(action,actor,extra={})=>call(1,"/effective-date",{...req,action,...extra},actor);
+        await expectCode(dateAction("request",2),403);
+        await expectCode(dateAction("request",1,{firstPeriodId:1}),409);
+        await expectCode(dateAction("request",1,{effectiveDate:correct.effectiveDate}),409);
+        await expectCode(dateAction("request",1,{membershipNo:"wrong"}),409);
+        await expectCode(dateAction("request",1),200);
+        req.requestId=(await read(1)).dateCorrection.last.id;
+        await expectCode(dateAction("approve",1),403);
+        await expectCode(dateAction("reject",2),200);
+        await expectCode(dateAction("approve",2),409);
+        req.requestId=(await read(1)).dateCorrection.last.id;
+        await expectCode(dateAction("request",1),200);
+        req.requestId=(await read(1)).dateCorrection.last.id;
+        await q("UPDATE cooperative_periods SET status='closed' WHERE period_id=101");
+        await expectCode(dateAction("approve",2),409);
+        await q("UPDATE cooperative_periods SET status='open' WHERE period_id=101");
+        await q("UPDATE pending_member_deposits SET amount=11");
+        await expectCode(dateAction("approve",2),409);
+        await q("UPDATE pending_member_deposits SET amount=10");
+        await q("INSERT INTO member_opening_liability_repayments(member_id) VALUES(1)");
+        await expectCode(dateAction("approve",2),409);
+        await q("DELETE FROM member_opening_liability_repayments WHERE member_id=1");
+        const ledger=()=>q("SELECT * FROM member_ledger_entries ORDER BY member_ledger_id");
+        const initial=await ledger();
+        pool.getConnection=async()=>{
+            const c=await getConnection(),query=c.query.bind(c);
+            c.query=(sql,...args)=>{
+                if(sql.includes("INSERT INTO audit_logs") && sql.includes("opening_date"))throw Error("audit fault");
+                return query(sql,...args);
+            };
+            return c;
+        };
+        try{await expectCode(dateAction("approve",2),500)}finally{pool.getConnection=getConnection}
+        assert.deepEqual(await ledger(),initial);
+        assert.deepEqual((await read(1)).balance,baseline.balance);
+        assert.deepEqual((await read(1)).dateCorrection.loans,baseline.dateCorrection.loans);
+        const approvals=await Promise.all([2,3].map(a=>dateAction("approve",a,{effectiveDate:"2001-01-01"})));
+        assert.deepEqual(approvals.map(r=>r.code).sort(),[200,409],approvals.map(r=>r.data.message).join(" "));
+        const final=await read(1);
+        assert.deepEqual(final.balance,{...baseline.balance,effectiveDate:day});
+        assert.equal(final.dateCorrection.last.action,"approve");
+        assert.equal(final.dateCorrection.loans[0].first,"Prior 1");
+        assert.equal(final.dateCorrection.loans[0].months,3);
+        assert.deepEqual((await ledger()).slice(0,initial.length),initial);
+        assert.equal((await q("SELECT status FROM pending_member_deposits"))[0].status,"awaiting_member");
+        for(const cutoff of [day,correct.effectiveDate]){
+            const totals=await q(`SELECT code,SUM(IF(direction='credit',amount,-amount)) total
+                FROM member_ledger_entries JOIN member_accounts USING(member_account_id)
+                JOIN member_account_types USING(account_type_id) WHERE member_id=1 AND value_date<=? GROUP BY code`,[cutoff]);
+            assert.deepEqual(Object.fromEntries(totals.map(r=>[r.code,Number(r.total)])),{ORD_SAV:735.19,TGT_SAV:10,SHARES:50});
+        }
+        console.log("OB3 PASS date, period, pending deposit, independent approval, rollback, historical and current totals");
+
+        const other=await read(2);
+        const second={membershipNo:other.member.number,memberName:other.member.name,
+            openingBalanceId:other.balance.openingBalanceId,expectedRevision:other.reversal.revision,
+            reason:"Verified historical register",requestId:null,action:"request"};
+        await expectCode(call(2,"/reversal",second,1),409);
+        // Retire only the two synthetic dashboard payments before testing a pristine member.
+        assert.equal((await q("DELETE FROM member_opening_liability_repayments WHERE member_id=2 AND opening_balance_id IS NULL")).affectedRows,2);
+        await expectCode(call(2,"/reversal",second,1),200);
+        await expectCode(call(2,"/reversal",{...second,action:"approve",requestId:(await read(2)).reversal.last.id},2),200);
+        const reversed=await read(2);
+        const historical={...correct,...second,effectiveDate:day,expectedRevision:reversed.reversal.revision,
+            reversalId:reversed.reversal.last.id};
+        await expectCode(call(2,"/replacement",historical,1),409);
+        historical.repaymentTerms={normal_loan:{remainingMonths:3,firstPeriodId:101}};
+        await expectCode(call(2,"/replacement",historical,1),200);
+        const review=await read(2);
+        await expectCode(call(2,"/replacement",{...historical,action:"approve",requestId:review.replacement.last.id},2),200);
+        const updated=await read(2);
+        assert.equal(updated.balance.effectiveDate,day);
+        assert.equal(updated.dateCorrection.loans[0].first,"Prior 1");
+        console.log("OB3 PASS historical replacement with next-period repayment");
+
+        await q("ALTER TABLE financing_accounts ADD financing_id BIGINT, ADD product_id BIGINT, ADD status VARCHAR(20)");
+        await q("CREATE TABLE financing_installments(financing_id BIGINT,total_due DECIMAL(18,2),amount_paid DECIMAL(18,2),due_date DATE)");
+        await q("CREATE TABLE financing_products(product_id BIGINT,product_code VARCHAR(24))");
+        await q("ALTER TABLE business_installments ADD due_date DATE");
+        const {getMonthlyDebt}=require("../src/services/monthlyDebt");
+        const [[deposit]]=await pool.query("SELECT DATE_FORMAT(payment_date,'%Y-%m-%d') depositDay FROM pending_member_deposits");
+        for(const [paymentDate,due] of [[day,0],[deposit.depositDay,400],[correct.effectiveDate,800]]){
+            const result=await getMonthlyDebt(pool,1,paymentDate);
+            assert.deepEqual(result.issues,[]);
+            assert.equal(result.minimums.normalLoan,due);
+        }
+        console.log("OB3 PASS no early installment, pending date eligible, two periods due without payment");
     });
 });

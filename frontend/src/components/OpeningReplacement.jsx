@@ -18,12 +18,16 @@ export default function OpeningReplacement({member,original,fields,reversal,stat
     const pending=last?.action==="request";
     const proposal=pending ? last.data.proposal : null;
     const showing=proposal?.amounts || values;
-    const day=proposal?.effectiveDate || today;
+    const [selected,setSelected]=useState("");
+    const day=proposal?.effectiveDate || selected || today;
+    const fresh=!pending || (proposal.postingDay || day)===today;
+    const available=periods.filter(p=>day===today ? p.end_date>=day :
+        p.start_date===new Date(Date.parse(day+"T00:00:00Z")+86400000).toISOString().slice(0,10));
     const valid=fields.every(([,key])=>/^\d{1,16}(?:\.\d{1,2})?$/.test(showing[key]??"")) &&
         Number(showing.shareCapital)<=20000;
-    const preview=previewOpeningDebts({...showing,effectiveDate:day},proposal?.repaymentTerms || terms,periods);
+    const preview=previewOpeningDebts({...showing,effectiveDate:day},proposal?.repaymentTerms || terms,available);
     const identified=number.trim()===member.number && reason.trim().length>=10 && !busy;
-    const ready=identified && valid && preview.valid && day && day===today &&
+    const ready=identified && valid && preview.valid && day && fresh &&
         (pending ? canDecide : canRequest && source.trim());
     const update=(key,value)=>{
         setValues(old=>({...old,[key]:value}));
@@ -52,7 +56,15 @@ export default function OpeningReplacement({member,original,fields,reversal,stat
         <span className="section-eyebrow">{pending ? "Awaiting independent approval" : "Correction after reversal"}</span>
         <h2>{member.name} · {member.number}</h2>
         <p>Reversed OPEN-{original.openingBalanceId} · Original date {original.effectiveDate} · {original.sourceReference}</p>
-        <p>Corrected posting date (Lagos) · {day || "No open period"}. Submit and approve on the same day.</p>
+        <p>Posting date (Lagos) · {today || "No open period"}. Submit and approve on the same day.</p>
+        {pending ? <p>Effective date: {day}</p> :
+            <label className="payment-field">Effective date
+                <select value={selected} disabled={busy} onChange={e=>{setSelected(e.target.value);setTerms({});}}>
+                    <option value="">Today ({today})</option>
+                    {periods.filter(p=>p.end_date<today).map(p=>
+                        <option key={p.period_id} value={p.end_date}>{p.end_date} - {p.period_name} close</option>)}
+                </select>
+            </label>}
         {pending ? <p>Request #{last.id} · Source {proposal.sourceReference} · {proposal.reason}</p> :
             <p>Use the verified member register. Enter zero for every item with no balance. No figures are copied from the incorrect record.</p>}
         <div className="table-container"><table>
@@ -68,7 +80,7 @@ export default function OpeningReplacement({member,original,fields,reversal,stat
         {!pending && fields.map(([label,key])=>types[key] && Number(values[key])>0 ?
             <div key={key}><h3>{label}</h3>
                 <OpeningDebtFields type={types[key]} amount={values[key]} term={terms[types[key]]}
-                    periods={periods} effectiveDate={day} disabled={busy}
+                    periods={available} effectiveDate={day} disabled={busy}
                     onChange={(type,term)=>setTerms(old=>({...old,[type]:term}))}/>
             </div>:null)}
         {pending && proposal.schedules.map(s=><p key={s.liabilityType}>
@@ -76,7 +88,7 @@ export default function OpeningReplacement({member,original,fields,reversal,stat
             {s.remainingMonths===0 ? "Overdue recovery" : s.remainingMonths+" months at "+amount(s.monthlyMinimum)} · Final {amount(s.finalPayment)}
         </p>)}
         {!pending && !valid && <p>Complete all ten amounts with up to two decimal places. Maximum share capital is ₦20,000.</p>}
-        {pending && (day!==today || !preview.valid) && <p role="alert">Posting date or repayment terms have expired. Reject and request fresh figures.</p>}
+        {pending && (!fresh || !preview.valid) && <p role="alert">Posting date or repayment terms have expired. Reject and request fresh figures.</p>}
         {pending && !canDecide ? <p>A different Super Administrator must review this request.</p> :
         <div className="form-grid">
             {!pending && <label className="payment-field">Corrected source reference

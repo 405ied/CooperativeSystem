@@ -4,6 +4,7 @@ const express = require("express");
 const pool = require("../db");
 const { authenticateToken, requireRole } = require("../middleware/auth");
 const router = express.Router();
+const openingDate = require("../services/openingDate");
 const replacement = require("../services/openingReplacement");
 const correction = require("../services/openingReversal");
 const controlRoles = requireRole("Super Administrator", "Financial Secretary");
@@ -54,13 +55,14 @@ router.get("/members/:memberId", authenticateToken, controlRoles, async (req, re
     }
     const current = await shareBalance(connection, Number(req.params.memberId));
     const member = await correction.identity(connection, Number(req.params.memberId));
-    let reversal = null;
+    let reversal = null, dateCorrection=null;
     if (rows[0] && rows[0].status !== "draft") {
         const row = rows[0];
         const last = await correction.latest(connection, row.opening_balance_id);
         const [terms] = await connection.query(
             "SELECT * FROM opening_debt_schedules WHERE opening_balance_id=? ORDER BY schedule_id",
             [row.opening_balance_id]);
+        if(row.status==="posted") dateCorrection=await openingDate.state(connection,row,req.user,terms);
         reversal = {
             last, revision: correction.revision(member, row, terms),
             canDecide: req.user?.roles?.includes("Super Administrator") &&
@@ -71,7 +73,7 @@ router.get("/members/:memberId", authenticateToken, controlRoles, async (req, re
     const replacementState = await replacement.state(connection, rows[0], req.user);
     await connection.commit();
 
-    res.json({ success: true, member, reversal, replacement:replacementState,
+    res.json({ success: true, member, reversal, dateCorrection, replacement:replacementState,
         replacesOpeningId: rows[0]?.replaces_opening_id ?? null, balance: responseRow(rows[0]), adjustments, adjustmentSchemaReady,
         draftRevision: rows[0]?.status === "draft" ? correction.revision(member,rows[0],[]) : null,
         shareCapitalBalance: Number(current) / 100,
@@ -243,6 +245,7 @@ router.put('/members/:memberId/repayment-schedules/:type',authenticateToken,cont
  finally{c.release();}
 });
 
+router.post("/members/:memberId/effective-date",authenticateToken,controlRoles,correction.handler(pool,openingDate.processDate));
 router.post("/members/:memberId/reversal", authenticateToken, controlRoles, correction.handler(pool));
 
 router.post("/members/:memberId/replacement", authenticateToken, controlRoles,
